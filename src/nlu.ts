@@ -276,6 +276,7 @@ const NO = /^(нет|не надо|не нужно|не хочу|не буду|�
 
 /** Слово называет тип еды или мяса, а не конкретное блюдо: «суп», «завтрак», «с курицей». */
 export const isGeneric = (w: string) =>
+  /^(мяс(о|а|ом|у)|ет|етти|етпен)$/.test(w) ||
   KINDS.some(([, st]) => st.some((x) => w.startsWith(x))) || Object.values(PROTEINS).some((st) => st.some((x) => w.startsWith(x)));
 
 export const kindOf = (w: string): Kind | undefined => KINDS.find(([, st]) => st.some((x) => w.startsWith(x)))?.[0];
@@ -358,6 +359,7 @@ export function parse(input: string, now: number): Parsed {
     if (has(f, ...st) && !exclude.includes(k)) { req.protein = k; break; }
   }
   for (const [k, st] of KINDS) if (has(f, ...st) && !(k === "drink" && /напиток не|без напит/.test(f))) { req.kind = k; break; }
+  if (/(^|[^а-я])(мясо|мяса|мясом|етти)(?![а-я])/.test(f) && !exclude.includes("meat")) req.mood = "hearty";
   if (/(сытн|тойымды|наесться|поплотнее|мясного)/.test(f)) req.mood = "hearty";
   if (/(легк(ое|ого|ий)|полегче|полезн|пп(?![а-я])|фитнес|диет|женил тамак)/.test(f)) req.mood = "light";
   if (/(праздник|торжеств|день рожден|юбилей|(^|[^а-я])той(?![а-я])|туган кун|свидани|романтик)/.test(f)) req.mood = "festive";

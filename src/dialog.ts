@@ -168,6 +168,14 @@ async function onText(s: Session, p: Parsed, ctx: Ctx, first: boolean): Promise<
     return [tooLow(s, ctx, rankPlaces(s.req, ctx.now))];
   }
   if (I.has("menu") && noFood && !p.req.restaurant && !p.req.kids && !p.req.exclude) return [menuReply(s)];
+  // «Там мясо акулы?», «это с грибами?»: отвечаем по описанию предложенных блюд.
+  if (s.cart.length && /\?/.test(p.text) && /^(а )?(там|это|тут|внутри|в (нем|ней|них|этом)|онда|бул)(?![а-я])/.test(p.f) && p.phrase.length) {
+    const items = s.cart.map((l) => item(l.id));
+    const hit = items.find((m) => p.phrase.every((w) => covers(m, [w])));
+    const what = original(p.text, p.phrase);
+    const m = hit ?? items[0];
+    return [withStage(s, join(t(L, hit ? "inside" : "notInside", { item: title(m), what }), m.d && `${m.d.slice(0, 250)}`))];
+  }
   if (p.describe) { const r = describe(s, p); if (r) return [r]; }
 
   if (p.price && s.cart.length && !p.content.some((w) => inMenuWords(w))) return s.stage === "offer" ? [withStage(s, "")] : resumeStage(s, ctx);
@@ -296,6 +304,8 @@ async function onOrderText(s: Session, p: Parsed, ctx: Ctx): Promise<Reply[]> {
   const empty = !hasReq(p.req) && !hasSlots(p) && dish.length === 0 && !p.intents.has("checkout");
 
   // ИИ зовём, только когда правила не справились: так хватает бесплатного лимита.
+  // «Мясо от акулы», «плов с крокодилом»: уточнение гостя терять нельзя, что бы ни ответил ИИ.
+  const must = unknown.filter((w) => qualifier(p, w));
   let offtopic = false;
   if (ctx.ai && (unknown.length || (empty && words(p.text).length > 1))) {
     const a = await ctx.ai(p.text);
@@ -304,6 +314,8 @@ async function onOrderText(s: Session, p: Parsed, ctx: Ctx): Promise<Reply[]> {
       for (const [k, v] of Object.entries(a.req)) if (v !== undefined && p.req[k as keyof Request] === undefined) Object.assign(p.req, { [k]: v });
       if (a.dish) dish = a.dish.filter((w) => !isGeneric(w) || a.dish!.length > 1);
       else dish = a.intent === "offtopic" && dish.length > 1 ? [] : dish.filter((w) => inMenuWords(w));
+      const known = dish.length ? dish : a.dish ?? [];
+      if (known.length) dish = [...known, ...must.filter((w) => !known.some((x) => same(x, w)))].filter((_, __, all) => all.some((w) => !isGeneric(w)));
     }
   } else if (unknown.length && unknown.length === dish.length && !looksLikeDish(p, unknown)) dish = [];
   if (unknown.length && dish.length && unknown.length < dish.length) dish = dropNoise(p, dish);
@@ -365,13 +377,18 @@ function dishWords(p: Parsed): string[] {
 }
 
 /** «Плов чтобы душа пела»: лишние слова убираем, но «плов с крокодилом» оставляем как есть. */
+/** Незнакомое слово после предлога уточняет блюдо: «от акулы», «из крокодила», «с ананасами». */
+function qualifier(p: Parsed, w: string): boolean {
+  const ws = words(p.text);
+  return /^(с|со|из|от|под|в|на)$/.test(ws[ws.indexOf(w) - 1] ?? "");
+}
 function dropNoise(p: Parsed, dish: string[]): string[] {
   const ws = words(p.text);
   const parts = p.f.split(/,|;|\+| (?:и|плюс|мен|пен|бен|жане) /).map((x) => words(x));
   return dish.filter((w) => {
-    const before = ws[ws.indexOf(w) - 1] ?? "";
+    const before = ws[ws.indexOf(w) - 1] ?? ""; const after = ws[ws.indexOf(w) + 1] ?? "";
     // «стейк рибай», «плов с крокодилом», «тирамису и капучино» оставляем: это часть просьбы.
-    return inMenuWords(w) || /^(с|со|из|под|в)$/.test(before) || (dish.includes(before) && inMenuWords(before)) || parts.some((x) => x.includes(w) && x.filter((y) => dish.includes(y)).length === 1 && x.length <= 3);
+    return inMenuWords(w) || qualifier(p, w) || (dish.includes(before) && inMenuWords(before)) || (dish.includes(after) && inMenuWords(after)) || parts.some((x) => x.includes(w) && x.filter((y) => dish.includes(y)).length === 1 && x.length <= 3);
   });
 }
 
@@ -658,8 +675,9 @@ async function notFound(s: Session, p: Parsed, dish: string[], ctx: Ctx, place?:
   await ctx.event("miss", phrase, place);
   const everywhere = search(dish);
   const head = headWord(dish.filter((w) => dish.length === 1 || !/(ый|ий|ая|яя|ое|ее|ые|ие|ую|юю|ого|его)$/.test(w)));
+  const kind = head ? kindOf(head) : undefined;
   const pickFrom = (list: MenuItem[]) => {
-    const ok = list.filter((m) => allowed(m, r.exclude, r.spicy) && !m.x && (m.k !== "combo") && m.s <= (r.people ?? 1));
+    const ok = list.filter((m) => (kind ? m.k === kind : !!head || !["bread", "sauce", "side"].includes(m.k)) && allowed(m, r.exclude, r.spicy) && !m.x && (m.k !== "combo") && m.s <= (r.people ?? 1));
     return ok.sort((a, b) => Number(openNow(b.r, ctx.now)) - Number(openNow(a.r, ctx.now)) || a.p - b.p)[0];
   };
   let alt = pickFrom(everywhere.map((x) => x.m));

@@ -240,3 +240,13 @@ test("ИИ помогает понять сложную фразу, но блю�
   const dead = guest(undefined, async () => undefined);                 // ИИ не ответил: бот работает по правилам
   assert.match(await dead.say("хочу паэлью"), /не нашёл/);
 });
+
+test("уточнение гостя не теряется: ни правилами, ни ИИ", async () => {
+  const lazy = async (text: string) => ({ intent: "order" as const, req: {}, dish: [text.toLowerCase().match(/мясо|стейк|плов|пицц\S*|бургер|борщ|манты/)![0]] });
+  for (const ask of ["Хочу мясо от акулы", "стейк из кенгуру", "плов с крокодилом", "пицца с трюфелями", "бургер из страуса", "борщ с кальмарами", "манты с олениной"]) {
+    for (const ai of [undefined, lazy]) assert.match(await guest(undefined, ai).say(ask), /не нашёл/, ask);
+  }
+  const g = guest(); await g.say("плов");
+  assert.match(await g.say("Там мясо от акулы?"), /^Нет, .*акул/);
+  assert.match(await g.say("Хочу мясо"), /сколько человек|Советую/i);
+});
