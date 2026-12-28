@@ -1,0 +1,155 @@
+// Проверки сервера: подпись Meta, повторы, база, команды менеджера, панель.
+import assert from "node:assert/strict";
+import { createHmac, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { beforeEach, test } from "node:test";
+import { verify } from "../src/ai.ts";
+import type { Env } from "../src/env.ts";
+import app from "../src/index.ts";
+import { SCHEMA, Store } from "../src/store.ts";
+import { phone, toWhatsApp } from "../src/whatsapp.ts";
+import { fakeD1 } from "./d1.ts";
+
+const GUEST = "77010000001"; const BOSS = "77020000002";
+let env: Env; let sent: any[]; let waits: Promise<unknown>[];
+const ctx = { waitUntil: (p: Promise<unknown>) => { waits.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
+
+const db = fakeD1();                       // одна база на все тесты, гостей делаем разных
+await new Store(db).init();
+beforeEach(() => {
+  sent = []; waits = [];
+  env = { DB: db, APP_SECRET: "s3cret", VERIFY_TOKEN: "verify", WHATSAPP_TOKEN: "test", PHONE_NUMBER_ID: "111", MANAGER_PHONE: "8 702 000 00 02", PANEL_KEY: "panel-key-1" };
+  globalThis.fetch = (async (_u: string, o: RequestInit) => { sent.push(JSON.parse(String(o.body))); return new Response("{}"); }) as typeof fetch;
+});
+const call = (path: string, o: RequestInit = {}) => app.fetch!(new Request("https://bot.test" + path, o) as any, env, ctx) as Promise<Response>;
+
+let n = 0;
+async function wa(from: string, text: string, o: { id?: string; secret?: string; button?: string; ts?: number; number?: string } = {}) {
+  const message = { id: o.id ?? "wamid." + ++n, from, timestamp: String(Math.floor((o.ts ?? Date.now()) / 1000)), ...(o.button ? { type: "interactive", interactive: { type: "button_reply", button_reply: { id: o.button, title: text } } } : { type: "text", text: { body: text } }) };
+  const body = JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ field: "messages", value: { metadata: { phone_number_id: o.number ?? "111" }, messages: [message] } }] }] });
+  const sig = createHmac("sha256", o.secret ?? "s3cret").update(body).digest("hex");
+  const res = await call("/webhook", { method: "POST", body, headers: { "x-hub-signature-256": "sha256=" + sig } });
+  await Promise.all(waits.splice(0));
+  return res;
+}
+const texts = (to = GUEST) => sent.filter((x) => x.to === to).map((x) => x.text?.body ?? x.interactive.body.text);
+const web = async (sid: string, body: object) => (await call("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sid, ...body }) })).json() as Promise<any>;
+const panel = async (body?: object, key?: string) => { const r = await call("/api/panel", { method: body ? "POST" : "GET", headers: { "content-type": "application/json", ...(key ? { "x-panel-key": key } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }); return { status: r.status, data: await r.json() as any }; };
+
+test("schema.sql совпадает с таблицами в коде", () => {
+  const clean = (s: string) => s.replace(/--.*$/gm, "").replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
+  assert.equal(clean(readFileSync("schema.sql", "utf8")), clean(SCHEMA.join(";\n") + ";"));
+});
+
+test("проверка webhook: верный токен возвращает число, неверный получает 403", async () => {
+  assert.equal(await (await call("/webhook?hub.mode=subscribe&hub.verify_token=verify&hub.challenge=42")).text(), "42");
+  assert.equal((await call("/webhook?hub.mode=subscribe&hub.verify_token=nope&hub.challenge=42")).status, 403);
+  env.VERIFY_TOKEN = undefined;
+  assert.equal((await call("/webhook?hub.mode=subscribe&hub.challenge=42")).status, 403);
+});
+
+test("чужая подпись, её отсутствие или пустой секрет: 403 и никакого ответа", async () => {
+  assert.equal((await wa(GUEST, "плов", { secret: "other" })).status, 403);
+  assert.equal((await call("/webhook", { method: "POST", body: "{}" })).status, 403);
+  env.APP_SECRET = undefined; assert.equal((await wa(GUEST, "плов")).status, 403);
+  assert.equal(sent.length, 0);
+});
+
+test("одно сообщение: один ответ, даже если Meta прислала его трижды", async () => {
+  for (let i = 0; i < 3; i++) assert.equal((await wa(GUEST, "плов на двоих", { id: "wamid.same" })).status, 200);
+  assert.equal(texts().length, 1); assert.match(texts()[0], /Плов чайханский ×2/);
+});
+
+test("старые сообщения и чужой номер пропускаем", async () => {
+  await wa(GUEST, "плов", { ts: Date.now() - 7_200_000 }); await wa(GUEST, "плов", { number: "999" });
+  assert.equal(sent.length, 0);
+});
+
+test("заказ из WhatsApp приходит менеджеру один раз", async () => {
+  const from = "77010000011";
+  for (const x of ["плов на одного", "да", "нет", "самовывоз", "завтра в 15:00", "каспи"]) await wa(from, x);
+  await wa(from, "Подтвердить", { button: "confirm" }); await wa(from, "Подтвердить", { button: "confirm" });
+  const toBoss = texts(BOSS).filter((x) => /^Заказ №\d+, AFSONA \(WhatsApp\)/.test(x));
+  assert.equal(toBoss.length, 1); assert.match(toBoss[0], /Плов чайханский, 3 390 ₸/);
+});
+
+test("команды менеджера работают только с его номера", async () => {
+  await wa(BOSS, "заявки"); assert.match(texts(BOSS)[0], /Заказы за сегодня|заказов пока нет/);
+  await wa(BOSS, "статистика"); assert.match(texts(BOSS)[1], /средний чек/);
+  await wa("77010000012", "бот выкл"); assert.equal(await new Store(db).get("bot_off"), 0);
+  await wa(BOSS, "бот выкл"); sent = []; await wa("77010000012", "плов"); assert.equal(texts("77010000012").length, 0);
+  await wa(BOSS, "бот вкл"); await wa("77010000012", "плов"); assert.equal(texts("77010000012").length, 1);
+});
+
+test("вызов менеджера: ответ доходит гостю, бот возвращается", async () => {
+  const from = "77010000013";
+  await wa(from, "позовите менеджера");
+  const code = texts(BOSS).join().match(/код (\d+)/)![1];
+  sent = []; await wa(from, "вы тут?"); assert.equal(texts(from).length, 0); assert.match(texts(BOSS)[0], /вы тут/);
+  await wa(BOSS, `ответ ${code} Здравствуйте, слушаю`); assert.deepEqual(texts(from), ["Здравствуйте, слушаю"]);
+  await wa(BOSS, `вернуть ${code}`); sent = []; await wa(from, "плов"); assert.equal(texts(from).length, 1);
+});
+
+test("веб-чат отвечает так же и видит ответы менеджера", async () => {
+  const sid = randomUUID();
+  assert.match((await web(sid, { text: "плов на двоих" })).replies[0].text, /Плов чайханский ×2/);
+  await web(sid, { button: "manager" });
+  const { data } = await panel(undefined, "panel-key-1");
+  const c = data.calls.find((x: any) => x.open && x.channel === "веб-чат");
+  assert.equal((await panel({ action: "reply", id: c.id, text: "Привет из панели" }, "panel-key-1")).data.ok, true);
+  const poll = async () => (await (await call("/api/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sid }) })).json() as any).messages;
+  assert.deepEqual(await poll(), ["Привет из панели"]); assert.deepEqual(await poll(), []);
+});
+
+test("панель без пароля не отдаёт адреса, с неверным паролем 401", async () => {
+  const sid = randomUUID();
+  for (const text of ["плов на одного", "да", "нет", "доставка", "в городе", "Секретная 77", "завтра в 15:00", "каспи", "да"]) await web(sid, { text });
+  const open = await panel(); assert.equal(open.data.full, false); assert.doesNotMatch(JSON.stringify(open.data), /Секретная|web:|7701/);
+  const full = await panel(undefined, "panel-key-1"); assert.match(JSON.stringify(full.data), /Секретная 77/);
+  assert.equal((await panel(undefined, "wrong-key-1")).status, 401);
+  const id = full.data.orders[0].id;
+  assert.equal((await panel({ action: "status", id, status: "accepted" })).status, 401);
+  assert.equal((await panel({ action: "status", id, status: "accepted" }, "panel-key-1")).data.ok, true);
+  assert.match((await web(sid, { text: "где мой заказ" })).replies[0].text, /принят/);
+  assert.match((await web(sid, { text: "отмени заказ" })).replies[0].text, /уже/);
+});
+
+test("удаление данных стирает переписку и адрес", async () => {
+  const sid = randomUUID();
+  for (const text of ["плов на одного", "да", "нет", "доставка", "в городе", "Стёртая 5", "завтра в 15:00", "каспи", "да", "удалить мои данные"]) await web(sid, { text });
+  const left = await db.prepare("SELECT (SELECT COUNT(*) FROM sessions WHERE user_id = ?1) + (SELECT COUNT(*) FROM orders WHERE user_id = ?1 OR details LIKE '%Стёртая%') AS n").bind("web:" + sid).first<{ n: number }>();
+  assert.equal(left!.n, 0);
+});
+
+test("параллельные сообщения не теряются и не дают двойной заказ", async () => {
+  const sid = randomUUID();
+  for (const text of ["плов на одного", "да", "нет", "самовывоз", "завтра в 15:00", "каспи"]) await web(sid, { text });
+  await Promise.all([1, 2, 3].map(() => web(sid, { button: "confirm" })));
+  const r = await db.prepare("SELECT COUNT(*) AS n FROM orders WHERE user_id = ?").bind("web:" + sid).first<{ n: number }>();
+  assert.equal(r!.n, 1);
+});
+
+test("плохие запросы веб-чата и лимит частоты", async () => {
+  assert.equal((await call("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: "{" })).status, 400);
+  assert.equal((await call("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sid: "wa:7701" }) })).status, 400);
+  const sid = randomUUID(); let last: any;
+  for (let i = 0; i < 40; i++) last = await web(sid, { text: "привет" });
+  assert.match(last.replies[0].text, /Слишком много/);
+});
+
+test("предупреждение менеджеру на 800-м сообщении", async () => {
+  const s = new Store(db); await s.set(s.monthKey(Date.now()), 799);
+  await wa("77010000014", "плов"); assert.match(texts(BOSS).join(), /800 сообщений/);
+});
+
+test("длинный ответ с кнопками делится, номер приводится к виду Meta", () => {
+  const long = Array.from({ length: 40 }, (_, i) => `• Блюдо номер ${i}, 1 000 ₸`).join("\n") + "\nОформляем?";
+  const out = toWhatsApp(GUEST, { text: long, buttons: [{ id: "a", title: "Да" }] }) as any[];
+  assert.equal(out.length, 2); assert.ok(out[1].interactive.body.text.length <= 1024);
+  assert.equal(phone("+7 701 000 00 01"), GUEST); assert.equal(phone("8 701 000 00 01"), GUEST);
+});
+
+test("ответ ИИ проверяется: выдуманное отбрасываем", () => {
+  const v = verify({ intent: "order", cuisine: "asian", people: 7, budget: 9999, dish: "лобстер", restaurant: "Friday", spicy: false }, "хочу что-то восточное на 3000");
+  assert.deepEqual(v, { intent: "order", req: { cuisine: "asian" }, dish: undefined });
+});

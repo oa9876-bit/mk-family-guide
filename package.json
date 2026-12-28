@@ -1,0 +1,20 @@
+{
+  "name": "mk-family-guide",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "WhatsApp-бот: гид по ресторанам MK Family (QUATATHON 2027, кейс 1)",
+  "scripts": {
+    "menu": "node scripts/build-menu.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250101.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.45.0"
+  }
+}

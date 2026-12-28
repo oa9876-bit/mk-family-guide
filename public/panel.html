@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Заказы и спрос: панель менеджера MK Family</title>
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="panel-page">
+  <header class="bar">
+    <div class="bar-text"><h1>Заказы и спрос</h1><p id="mode">Панель менеджера, учебный прототип</p></div>
+    <form id="login" class="login">
+      <label>Пароль менеджера<input id="key" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Войти</button>
+    </form>
+    <button id="logout" class="quiet" type="button" hidden>Выйти</button>
+  </header>
+  <main class="wide">
+    <p id="hint" class="hint" role="status">Загружаю…</p>
+    <dl id="figures" class="figures" hidden></dl>
+    <section class="section" id="callsBox" hidden><h2>Гости ждут менеджера</h2><div id="calls"></div></section>
+    <section class="section"><h2>Последние заказы</h2><div id="orders"></div></section>
+    <section class="section columns" aria-label="Спрос за 7 дней">
+      <div><h2>Что просят чаще</h2><ol id="asks" class="top"></ol></div>
+      <div><h2>Что искали и не нашли</h2><ol id="misses" class="top"></ol></div>
+      <div><h2>Что заказывают</h2><ol id="dishes" class="top"></ol></div>
+    </section>
+  </main>
+  <script src="panel.js" defer></script>
+</body>
+</html>

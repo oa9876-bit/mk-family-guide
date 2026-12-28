@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Гид по ресторанам MK Family</title>
+  <meta name="description" content="Учебный прототип: бот помогает выбрать ресторан, собрать заказ под бюджет и оформить доставку или самовывоз.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="chat-page">
+  <header class="bar">
+    <div class="bar-text">
+      <h1>Гид MK Family</h1>
+      <p>Учебный прототип</p>
+    </div>
+    <button type="button" id="restart" class="quiet">Начать заново</button>
+  </header>
+
+  <main id="log" class="log" aria-live="polite" aria-label="Переписка с ботом"></main>
+
+  <div id="paused" class="paused" hidden>
+    <span>Вам ответит менеджер, бот молчит.</span>
+    <button type="button" id="resume" class="quiet">Вернуть бота</button>
+  </div>
+
+  <form id="form" class="composer">
+    <label for="text" class="visually-hidden">Сообщение</label>
+    <textarea id="text" rows="1" maxlength="600" placeholder="Чего хочется?" enterkeyhint="send" autocomplete="off"></textarea>
+    <button type="submit" class="primary">Отправить</button>
+  </form>
+  <script src="chat.js" defer></script>
+</body>
+</html>

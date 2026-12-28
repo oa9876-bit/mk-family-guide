@@ -1,0 +1,8 @@
+# Образец для запуска на своём компьютере. Скопируйте в .dev.vars и впишите свои значения.
+# Файл .dev.vars никому не отправляйте.
+WHATSAPP_TOKEN=
+APP_SECRET=
+VERIFY_TOKEN=
+PHONE_NUMBER_ID=
+MANAGER_PHONE=
+PANEL_KEY=

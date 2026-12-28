@@ -1,0 +1,17 @@
+{
+  // Настройки Cloudflare. Секретов здесь нет: они задаются в панели Cloudflare.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mk-family-guide",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Веб-чат и панель: обычные файлы из папки public
+  "assets": { "directory": "./public" },
+  // База D1. Без номера базы wrangler создаёт её сам при первой публикации.
+  "d1_databases": [{ "binding": "DB", "database_name": "mk-family-guide" }],
+  // ИИ Cloudflare: бесплатный дневной лимит, без него бот тоже работает
+  "ai": { "binding": "AI" },
+  // Журнал ошибок без личных данных
+  "observability": { "enabled": true },
+  // Не удалять секреты и переменные, заданные в панели
+  "keep_vars": true
+}
