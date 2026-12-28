@@ -2,7 +2,7 @@
 // Всё, что он вернул, проверяется: чего нет в тексте гостя, то отбрасываем.
 import { CONFIG, CUISINES } from "./config.ts";
 import { RESTAURANTS } from "./menu.ts";
-import { fold, same, words } from "./nlu.ts";
+import { fold, isStop, same, words } from "./nlu.ts";
 import type { Request } from "./types.ts";
 
 export interface AiResult { intent: "order" | "question" | "offtopic"; req: Partial<Request>; dish?: string[] }
@@ -31,12 +31,15 @@ export function verify(j: Record<string, unknown>, text: string): AiResult {
   const f = fold(text);
   const ws = words(text);
   const digits = f.replace(/(\d)[ .,](?=\d{3})/g, "$1");
+  // «Через 10 минут», «к 19:00»: это время, а не число гостей.
+  const noTime = digits.replace(/\d{1,2}[:.]\d\d|(через|за)\s+\d+|\d+\s*(мин|час|сагат)[а-я]*|(^|\s)(к|в)\s+\d+/g, " ");
   const req: Partial<Request> = {};
-  if (typeof j.cuisine === "string" && j.cuisine in CUISINES) req.cuisine = j.cuisine;
+  // «Тамақ керек» значит «нужна еда»: язык фразы не говорит о кухне, поэтому нужно хоть одно слово по делу.
+  if (typeof j.cuisine === "string" && j.cuisine in CUISINES && !ws.every((w) => isStop(w))) req.cuisine = j.cuisine;
   const place = RESTAURANTS.find((r) => r.name === j.restaurant)?.name;
   if (place && ws.some((w) => fold(place).startsWith(w.slice(0, 4)))) req.restaurant = place;
   const people = Number(j.people);
-  if (j.people != null && Number.isInteger(people) && people >= 1 && people <= CONFIG.limits.maxPeople && new RegExp(`(^|\\D)${people}(\\D|$)`).test(digits)) req.people = people;
+  if (j.people != null && Number.isInteger(people) && people >= 1 && people <= CONFIG.limits.maxPeople && new RegExp(`(^|\\D)${people}(\\D|$)`).test(noTime)) req.people = people;
   const budget = Number(j.budget);
   if (j.budget != null && budget >= 100 && budget <= 5_000_000 && (digits.includes(String(budget)) || digits.includes(String(budget / 1000)))) req.budget = budget;
   if (typeof j.spicy === "boolean" && /остр|ащы|ашшы|ашы|перц|бурыш/.test(f)) req.spicy = j.spicy;

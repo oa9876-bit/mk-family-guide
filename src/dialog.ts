@@ -1,7 +1,7 @@
 // Мозг бота: решает, что ответить на каждое сообщение. Один и тот же код для WhatsApp и веб-чата.
 import type { AiResult } from "./ai.ts";
 import { CONFIG, CUISINES, PLACE_ABOUT, PLACE_ALIASES } from "./config.ts";
-import { allowed, contains, covers, headWord, item, MENU, money, REPLACED, RESTAURANTS, search, title, total, inMenuWords } from "./menu.ts";
+import { allowed, canon, contains, covers, headWord, item, MENU, money, REPLACED, RESTAURANTS, search, title, total, inMenuWords } from "./menu.ts";
 import { cleanAddress, findPlace, fold, FOREIGN, has, isGeneric, isStop, kindOf, parse, same, words, type Parsed } from "./nlu.ts";
 import { cheapest, compose, pickUpsell, rankPlaces, smallThing } from "./picker.ts";
 import { known, t } from "./texts.ts";
@@ -209,6 +209,8 @@ async function onCartText(s: Session, p: Parsed, ctx: Ctx, waitingAddress: boole
   const I = p.intents;
   const topic = isTopic(p);
   const accepting = I.has("yes") || I.has("checkout") || I.has("confirm");
+  // На вопрос о зоне отвечают сразу адресом: «Нур-Сити, дом 5».
+  if (s.stage === "details" && s.wait === "zone" && p.zone === "suburb" && !p.address && !p.time && /\d/.test(p.text)) p.address = cleanAddress(p.text);
 
   if (I.has("remove") || (I.has("add") && p.content.length) || (p.content.length && /^(и|еще|плюс|тагы)\s/.test(p.f))) {
     const r = await editCart(s, p, ctx);
@@ -257,6 +259,13 @@ async function onCartText(s: Session, p: Parsed, ctx: Ctx, waitingAddress: boole
     if (hasSlots(p)) { absorb(s, p, false); return p.time || p.asap ? takeTime(s, p.time, ctx) : next(s, ctx); }
     if (accepting && !I.has("edit")) return confirm(s, ctx);
     if (I.has("no") || I.has("edit")) return [{ text: t(s.lang, "editAsk"), buttons: btn(s, "delivery", "pickup", "cancel") }];
+  }
+  // «Плов» → «на 10 человек»: блюдо то же, меняем только число порций.
+  if (s.stage === "offer" && !topic && s.req.dish && p.req.people && !p.req.budget && !p.req.exclude && p.req.spicy === undefined) {
+    s.req.people = p.req.people;
+    for (const l of s.cart) { const m = item(l.id); if (!["drink", "hotdrink", "bread", "sauce"].includes(m.k)) l.qty = Math.ceil(p.req.people / m.s); }
+    absorb(s, p);
+    return [offer(s, ctx)];
   }
   if (I.has("cheaper")) return cheaper(s, p, ctx);
   if (I.has("more") && !topic) return another(s, ctx);
@@ -438,11 +447,14 @@ async function suggest(s: Session, ctx: Ctx): Promise<Reply[]> {
   const topic = r.cuisine || r.restaurant || r.kind || r.protein || r.mood || r.kids || r.exclude.length;
   // Не хватает данных: один короткий вопрос, и второй раз о том же не спрашиваем.
   if (!r.people && !s.asked.some((a) => a.startsWith("people"))) {
-    if (r.budget) return [r.spicy === undefined ? ask(s, "askPeopleSpicy", "people", btn(s, "not_hot", "hot")) : ask(s, "askPeople", "people")];
+    if (r.budget) return [r.spicy === undefined && !r.kids ? ask(s, "askPeopleSpicy", "people", btn(s, "not_hot", "hot")) : ask(s, "askPeople", "people")];
     if (topic) {
       const place = places[0];
       const q = ask(s, "askPeopleBudget", "people", btn(s, "idea"));
-      q.text = join(r.allergy && t(s.lang, "allergyNote"), !r.exclude.length && t(s.lang, "soFar", { place, about: about(s, place) }), q.text);
+      s.restaurant = place;      // чтобы сразу сказать, если к названному времени ресторан закрыт
+      const late = s.wantTime ? timeNote(s, ctx) : undefined;
+      delete s.restaurant;
+      q.text = join(r.allergy && t(s.lang, "allergyNote"), !r.exclude.length && t(s.lang, "soFar", { place, about: about(s, place) }), late, q.text);
       return [q];
     }
     return [ask(s, "askWhat", "people", btn(s, "idea", "menu"))];
@@ -575,11 +587,15 @@ function goesWith(dish: string[], place?: string): boolean {
   return !!x && x.score >= 4 && (x.m.k !== "drink" || /кол|айран|морс|компот/.test(dish[0]));
 }
 function firstQty(f: string, w: string): number | undefined {
-  const m = f.match(new RegExp(`(\\d{1,2}|один|одну|два|две|три|четыре|пять|шесть|пару|бир|еки|уш|бес)\\s+(?:[а-я]+\\s+)?${w}`));
+  // «Через 10 минут плов», «к 19 плов», «до 5 тысяч плов»: это время и деньги, а не порции.
+  const m = f.match(new RegExp(`(?<![0-9:.,]|(?:^|[^а-я])(?:к|в|до|через|за|сагат) )(\\d{1,2}|один|одну|два|две|три|четыре|пять|шесть|пару|бир|еки|уш|бес)\\s+(?!(?:мин|час|сагат|тыс|мын|тенге|тг|утра|дня|вечера|ночи))(?:[а-я]+\\s+)?${w}`));
   if (!m) return undefined;
   const n: Record<string, number> = { один: 1, одну: 1, два: 2, две: 2, пару: 2, три: 3, четыре: 4, пять: 5, шесть: 6, бир: 1, еки: 2, уш: 3, бес: 5 };
   return Math.min(n[m[1]] ?? Number(m[1]), CONFIG.limits.maxQty) || 1;
 }
+
+/** Где блюдо «своё»: бешбармак логичнее взять в казахском ресторане, роллы и рамен в паназиатском. */
+const HOME: [RegExp, string][] = [[/^(бешбармак|куырдак|казы)/, "Sarqyt"], [/^(ролл|рамен|филадельф|вок$)/, "Wok Point"]];
 
 async function dishReply(s: Session, p: Parsed, dish: string[], ctx: Ctx, places: string[]): Promise<Reply[]> {
   const L = s.lang; const r = s.req;
@@ -600,7 +616,8 @@ async function dishReply(s: Session, p: Parsed, dish: string[], ctx: Ctx, places
     fit: !r.budget || got.reduce((x, m) => x + m.p, 0) * people <= r.budget ? 1 : 0,
     power: got.reduce((x, m, i) => x + strength(m, wants[Math.min(i, wants.length - 1)]), 0), price: got.reduce((x, m) => x + m.p, 0),
     cuisine: r.cuisine && CUISINES[r.cuisine]?.places.includes(pl) ? 1 : 0,
-  })).sort((a, b) => b.got.length - a.got.length || b.cuisine - a.cuisine || b.open - a.open || b.fit - a.fit || b.power - a.power || a.price - b.price);
+    home: dish.some((w) => HOME.some(([re, home]) => home === pl && re.test(canon(w)))) ? 1 : 0,
+  })).sort((a, b) => b.got.length - a.got.length || b.cuisine - a.cuisine || b.open - a.open || b.fit - a.fit || b.home - a.home || b.power - a.power || a.price - b.price);
 
   if (!ranked.length) return notFound(s, p, dish, ctx, place);
 

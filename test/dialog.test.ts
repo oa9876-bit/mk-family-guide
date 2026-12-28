@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CONFIG } from "../src/config.ts";
 import { item, MENU, title, total } from "../src/menu.ts";
+import { verify } from "../src/ai.ts";
 import { at, guest } from "./helpers.ts";
 
 const places = (ids: { id: string }[]) => new Set(ids.map((l) => item(l.id).r));
@@ -73,7 +74,7 @@ test("меньше 60 минут нельзя: предлагаем реальн
 });
 
 test("ночью закрыто: предупреждаем и предлагаем предзаказ", async () => {
-  assert.match(await guest("2026-12-29T04:00:00").say("хочу бешбармак"), /предзаказ.*10:00/s);
+  assert.match(await guest("2026-12-29T04:00:00").say("хочу бешбармак"), /предзаказ.*12:00/s);      // Sarqyt открывается в 11:00, плюс час на готовку
 });
 
 test("время ушло, пока гость думал: заказ на прошлое не создаётся", async () => {
@@ -254,4 +255,36 @@ test("уточнение гостя не теряется: ни правилам
 test("ИИ не навязывает кухню, если просят не еду", async () => {
   const ai = async () => ({ intent: "offtopic" as const, req: { cuisine: "kazakh" }, dish: undefined });
   assert.match(await guest(undefined, ai).say("напиши мне сочинение про плов"), /только с заказом еды/);
+});
+
+test("время и деньги не становятся числом порций", async () => {
+  for (const x of ["привезите через 10 минут плов", "через 2 часа плов", "к 19 плов", "до 5 тысяч плов", "плов через 10 минут"]) assert.match(await guest().say(x), /Плов чайханский, 3 390 ₸/, x);
+  assert.match(await guest().say("2 вкусных плова"), /Плов чайханский ×2/);
+  assert.equal(verify({ intent: "order", people: 10 }, "привезите через 10 минут плов").req.people, undefined);
+  assert.equal(verify({ intent: "order", people: 10 }, "нас 10, еда к 19:00").req.people, 10);
+});
+
+test("закрытый ресторан: предупреждаем сразу, а не в конце", async () => {
+  assert.match(await guest().say("хочу завтрак в NAN завтра в 6 утра"), /завтра в 06:00 не получится.*Ближайшее: завтра в 08:00/);
+  assert.match(await guest().say("закажите из Sarqyt к 2 часам ночи"), /02:00 не получится/);
+});
+
+test("«тамак керек» не означает казахскую кухню, детское меню не спрашивает про острое", async () => {
+  assert.equal(verify({ intent: "order", cuisine: "kazakh" }, "тамак керек").req.cuisine, undefined);
+  assert.equal(verify({ intent: "order", cuisine: "asian" }, "хочу что-то восточное").req.cuisine, "asian");
+  assert.doesNotMatch(await guest().say("детское меню для ребёнка до 3000"), /острое\?/);
+  assert.match(await guest().say("нас 5 человек, хотим бешбармак"), /Sarqyt/);
+});
+
+test("уточнение числа людей не теряет блюдо, а адрес за городом принимается сразу", async () => {
+  assert.match(await guest().say("плов", "на 10 человек"), /Плов чайханский ×10, 33 900 ₸/);
+  const g = guest(); await g.say("донер на одного", "да", "нет", "доставка", "Нур-Сити, дом 5");
+  assert.equal(g.s.order.zone, "suburb"); assert.match(g.s.order.address ?? "", /Нур-Сити, дом 5/);
+  await g.say("завтра в 13:00", "каспи", "да"); assert.equal(g.orders.length, 1);
+});
+
+test("ни одно названное блюдо не пропадает молча, роллы ищем в паназиатском ресторане", async () => {
+  assert.match(await guest().say("3 плова и 2 чая"), /не нашёл: «чая»/);
+  assert.match(await guest().say("хочу роллы"), /Wok Point/);
+  assert.doesNotMatch(await guest().say("ет жемеймін, не ұсынасыз?"), /таппадым/);
 });
