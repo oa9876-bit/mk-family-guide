@@ -51,6 +51,18 @@
 
 Песочница отвечает только вашему телефону и даёт 25 сообщений бота на ключ. Менеджер в этом режиме работает через панель. Чтобы вернуться к номеру Meta, удалите секрет `D360_API_KEY`.
 
+### Второй запасной путь: песочница Vonage
+
+Официальная [песочница Vonage](https://developer.vonage.com/en/messages/concepts/messages-api-sandbox): бесплатно до 100 сообщений в месяц, нужна регистрация.
+
+1. Зарегистрируйтесь на [dashboard.nexmo.com](https://dashboard.nexmo.com). **API key** и **API secret** показаны в кабинете.
+2. Сохраните их в Cloudflare как секреты `VONAGE_API_KEY` и `VONAGE_API_SECRET`, нажмите **Deploy**.
+3. В кабинете Vonage откройте **Messages API Sandbox**, добавьте WhatsApp и отправьте с телефона показанную там фразу. Если номер песочницы не `14157386102`, сохраните его в секрет `VONAGE_NUMBER`.
+4. Откройте `/panel.html`, войдите по паролю, скопируйте **Адрес для Vonage** и вставьте его в поля **Inbound** и **Status** песочницы. Нажмите **Save webhooks**.
+5. Напишите боту в чат песочницы.
+
+Если заданы ключи и Vonage, и 360dialog, бот отвечает через Vonage.
+
 ## 4. Постоянный токен
 
 Токен из API Setup временный. Постоянный: [Настройки компании](https://business.facebook.com/settings) → **Пользователи** → **Системные пользователи** → добавить → назначить приложение и аккаунт WhatsApp с полным доступом → **Создать токен** с разрешениями `whatsapp_business_messaging` и `whatsapp_business_management`. Вставьте его в `WHATSAPP_TOKEN`.

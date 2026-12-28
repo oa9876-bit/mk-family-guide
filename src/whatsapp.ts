@@ -3,6 +3,7 @@ import { CONFIG } from "./config.ts";
 import type { Env } from "./env.ts";
 import type { Store } from "./store.ts";
 import type { Reply } from "./types.ts";
+import { toVonage, vonage, vonageAuth, VONAGE_URL } from "./vonage.ts";
 
 export interface Incoming { id: string; from: string; at: number; text: string; button?: string; media?: boolean }
 
@@ -26,19 +27,20 @@ export async function validSignature(raw: ArrayBuffer, header: string | null, se
 const D360 = "https://waba-sandbox.360dialog.io/v1";
 /** Ключ приходит внутри фразы «Your new api-key is: "…"», поэтому достаём его, даже если вставлено всё сообщение или кавычки. */
 export const sandboxKey = (env: Env) => env.D360_API_KEY?.match(/[\w+/=-]{10,}/)?.[0] ?? env.D360_API_KEY?.trim() ?? "";
-export const sandbox = (env: Env) => !!sandboxKey(env);
+/** Работаем через песочницу (Vonage или 360dialog), а не через номер Meta. */
+export const sandbox = (env: Env) => vonage(env) || !!sandboxKey(env);
 
-/** Песочница не подписывает сообщения, поэтому адрес webhook содержит секретный хвост. Он получается из ключа. */
+/** Подпись песочниц не проверяем, вместо неё адрес webhook содержит секретный хвост. Он получается из ключа. */
 export async function sandboxPath(env: Env): Promise<string | undefined> {
   if (!sandbox(env)) return undefined;
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mk-webhook:" + sandboxKey(env)));
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mk-webhook:" + (vonage(env) ? "vonage:" + env.VONAGE_API_SECRET!.trim() : sandboxKey(env))));
   return "/webhook/" + [...new Uint8Array(d).slice(0, 20)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
 /** Один раз сообщает песочнице адрес бота. Возвращает понятный статус для /api/health. */
 export async function connectSandbox(env: Env, store: Store, origin: string, now: number): Promise<string> {
   const path = await sandboxPath(env);
-  if (!path) return "не используется";
+  if (!path || vonage(env)) return "не используется";
   const done = "sandbox:" + path.slice(-12);
   if (await store.get(done)) return "подключена";
   if (!(await store.allowed("sandbox", 3, now))) return "подождите минуту и обновите страницу";
@@ -114,12 +116,13 @@ export function toWhatsApp(to: string, r: Reply): Record<string, unknown>[] {
 }
 
 async function post(env: Env, payload: Record<string, unknown>): Promise<{ ok: boolean; code: number }> {
-  const [url, auth]: [string, Record<string, string>] = sandbox(env)
+  const viaVonage = vonage(env);
+  const [url, auth]: [string, Record<string, string>] = viaVonage ? [VONAGE_URL, { authorization: vonageAuth(env) }] : sandbox(env)
     ? [D360 + "/messages", { "D360-API-KEY": sandboxKey(env) }]
     : [`https://graph.facebook.com/${CONFIG.graphVersion}/${env.PHONE_NUMBER_ID}/messages`, { authorization: `Bearer ${env.WHATSAPP_TOKEN}` }];
   const res = await fetch(url, {
     method: "POST", headers: { ...auth, "content-type": "application/json" },
-    body: JSON.stringify(payload), signal: AbortSignal.timeout(8000),
+    body: JSON.stringify(viaVonage ? toVonage(payload, env) : payload), signal: AbortSignal.timeout(8000),
   });
   if (res.ok) return { ok: true, code: 0 };
   const code = ((await res.json().catch(() => ({}))) as { error?: { code?: number } }).error?.code ?? res.status;
@@ -129,7 +132,8 @@ async function post(env: Env, payload: Record<string, unknown>): Promise<{ ok: b
 /** Отправляет ответ и считает сообщения за месяц. Возвращает false, если Meta не приняла. */
 export async function send(env: Env, store: Store, to: string, r: Reply, now: number): Promise<boolean> {
   if (!sandbox(env) && (!env.WHATSAPP_TOKEN || !env.PHONE_NUMBER_ID)) { console.warn("WhatsApp не настроен: нет токена или номера"); return false; }
-  for (const payload of toWhatsApp(to, r)) {
+  for (const [i, payload] of toWhatsApp(to, r).entries()) {
+    if (i && vonage(env)) await new Promise((ok) => setTimeout(ok, 1100));      // Vonage: не чаще одного сообщения в секунду
     let res = await post(env, payload).catch(() => ({ ok: false, code: -1 }));
     // У тестового номера казахстанские получатели иногда записаны в формате 787… вместо 77…
     if (res.code === 131030 && /^77\d{9}$/.test(to)) res = await post(env, { ...payload, to: "78" + to.slice(1) }).catch(() => res);

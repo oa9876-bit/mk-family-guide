@@ -89,3 +89,5 @@ button.quiet { background: transparent; color: var(--brand); border-color: trans
 .status.cancelled { color: var(--bad); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .actions textarea { flex: 1 1 220px; min-height: 44px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); resize: vertical; }
+.hook { width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
+summary { cursor: pointer; padding: 10px 0; }

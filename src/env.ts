@@ -9,6 +9,9 @@ export interface Env {
   VERIFY_TOKEN?: string;      // придуманное слово для проверки webhook
   PHONE_NUMBER_ID?: string;   // id номера в Meta
   D360_API_KEY?: string;      // запасной путь: ключ песочницы 360dialog, если номер Meta недоступен
+  VONAGE_API_KEY?: string;    // второй запасной путь: ключ и секрет песочницы Vonage
+  VONAGE_API_SECRET?: string;
+  VONAGE_NUMBER?: string;     // номер песочницы, если он не 14157386102
   MANAGER_PHONE?: string;     // номер менеджера
   PANEL_KEY?: string;         // пароль панели менеджера
 }
