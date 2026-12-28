@@ -7,29 +7,124 @@
   <meta name="description" content="Учебный прототип: бот помогает выбрать ресторан, собрать заказ под бюджет и оформить доставку или самовывоз.">
   <meta name="color-scheme" content="light dark">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/unbounded-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
-<body class="chat-page">
-  <header class="bar">
-    <div class="bar-text">
-      <h1>Гид MK Family</h1>
-      <p>Учебный прототип</p>
-    </div>
-    <button type="button" id="restart" class="quiet">Начать заново</button>
-  </header>
+<body class="home">
+  <div id="page" class="page">
+    <header class="head"><strong>Гид MK Family</strong><span>Учебный прототип, не официальный сайт</span></header>
 
-  <main id="log" class="log" aria-live="polite" aria-label="Переписка с ботом"></main>
+    <main>
+      <section class="table">
+        <h1>Что закажем сегодня?</h1>
+        <p class="lead">Напишите, сколько вас и на какую сумму. Гид выберет ресторан в Актобе и соберёт заказ. <span lang="kk">Қазақша да жаза аласыз.</span></p>
+        <ul class="plates" aria-label="Рестораны">
+        <li><button type="button" class="plate" data-place="Taksim Fast Food" data-say="Расскажи про Taksim Fast Food"><img src="dishes/durum.svg" alt="" width="400" height="400"><b>Taksim Fast Food</b><span>Турецкий фастфуд</span></button></li>
+        <li><button type="button" class="plate" data-place="Wok Point" data-say="Расскажи про Wok Point"><img src="dishes/ramen.svg" alt="" width="400" height="400"><b>Wok Point</b><span>Паназиатская кухня</span></button></li>
+        <li><button type="button" class="plate" data-place="Friday" data-say="Расскажи про Friday"><img src="dishes/rolls.svg" alt="" width="400" height="400"><b>Friday</b><span>Халал-фастфуд</span></button></li>
+        <li><button type="button" class="plate" data-place="NAN Cakes&amp;Bakes" data-say="Расскажи про NAN Cakes&amp;Bakes"><img src="dishes/croissant.svg" alt="" width="400" height="400"><b>NAN Cakes&amp;Bakes</b><span>Кафе-пекарня</span></button></li>
+        <li><button type="button" class="plate" data-place="AFSONA" data-say="Расскажи про AFSONA"><img src="dishes/plov.svg" alt="" width="400" height="400"><b>AFSONA</b><span>Узбекская кухня</span></button></li>
+        <li><button type="button" class="plate" data-place="Afsona Family" data-say="Расскажи про Afsona Family"><img src="dishes/manty.svg" alt="" width="400" height="400"><b>Afsona Family</b><span>Семейный ресторан</span></button></li>
+        <li><button type="button" class="plate" data-place="Sarqyt" data-say="Расскажи про Sarqyt"><img src="dishes/besh.svg" alt="" width="400" height="400"><b>Sarqyt</b><span>Казахская кухня</span></button></li>
+        <li><button type="button" class="plate" data-place="Traveler's Coffee" data-say="Расскажи про Traveler's Coffee"><img src="dishes/coffee.svg" alt="" width="400" height="400"><b>Traveler's Coffee</b><span>Кофейня</span></button></li>
+        </ul>
+      </section>
 
-  <div id="paused" class="paused" hidden>
-    <span>Вам ответит менеджер, бот молчит.</span>
-    <button type="button" id="resume" class="quiet">Вернуть бота</button>
+      <section class="places">
+        <h2>8 ресторанов в одном чате</h2>
+        <ul>
+        <li class="place">
+          <div><h3>Taksim Fast Food</h3><p>Донеры, дурумы, пиде</p></div>
+          <div class="where"><p>ТРЦ Keruen City, ул. Маншук Маметовой, 4, 3 этаж<br><span data-open="10:00" data-close="24:00">10:00–24:00</span></p></div>
+          <div class="order"><p>Дурум из говядины<br><b>2&nbsp;990&nbsp;₸</b></p><button type="button" data-say="Хочу дурум из говядины из Taksim">Заказать дурум</button></div>
+        </li>
+        <li class="place">
+          <div><h3>Wok Point</h3><p>Вок, рамен, роллы</p></div>
+          <div class="where"><p>ТРЦ Keruen City, ул. Маншук Маметовой, 4, 3 этаж<br><span data-open="10:00" data-close="24:00">10:00–24:00</span></p></div>
+          <div class="order"><p>Чикен рамен<br><b>2&nbsp;790&nbsp;₸</b></p><button type="button" data-say="Хочу чикен рамен из Wok Point">Заказать рамен</button></div>
+        </li>
+        <li class="place">
+          <div><h3>Friday</h3><p>Курица, шницели, роллы</p></div>
+          <div class="where"><p>ТРЦ Keruen City, ул. Маншук Маметовой, 4, 3 этаж<br><span data-open="10:00" data-close="24:00">10:00–24:00</span></p></div>
+          <div class="order"><p>Ролл «Филадельфия»<br><b>3&nbsp;390&nbsp;₸</b></p><button type="button" data-say="Хочу ролл «Филадельфия» из Friday">Заказать ролл</button></div>
+        </li>
+        <li class="place">
+          <div><h3>NAN Cakes&amp;Bakes</h3><p>Завтраки, турецкая и европейская кухня</p></div>
+          <div class="where"><p>пр. Абилкайыр-хана, 67<br><span data-open="07:00" data-close="01:00">07:00–01:00</span></p></div>
+          <div class="order"><p>Круассан с ягодами<br><b>3&nbsp;590&nbsp;₸</b></p><button type="button" data-say="Хочу круассан с ягодами из NAN">Заказать круассан</button></div>
+        </li>
+        <li class="place">
+          <div><h3>AFSONA</h3><p>Плов, лагман, манты, мангал</p></div>
+          <div class="where"><p>пр. Абилкайыр-хана, 67, 1 этаж<br><span data-open="09:00" data-close="02:00">09:00–02:00</span></p></div>
+          <div class="order"><p>Плов чайханский<br><b>3&nbsp;390&nbsp;₸</b></p><button type="button" data-say="Хочу плов чайханский из AFSONA">Заказать плов</button></div>
+        </li>
+        <li class="place">
+          <div><h3>Afsona Family</h3><p>Есть детское меню</p></div>
+          <div class="where"><p>пр. Абилкайыр-хана, 52а, 1 этаж<br><span data-open="09:00" data-close="02:00">09:00–02:00</span></p></div>
+          <div class="order"><p>Манты с мясом<br><b>2&nbsp;790&nbsp;₸</b></p><button type="button" data-say="Хочу манты с мясом из Afsona Family">Заказать манты</button></div>
+        </li>
+        <li class="place">
+          <div><h3>Sarqyt</h3><p>Бешбармак, куырдак, манты</p></div>
+          <div class="where"><p>пр. Абилкайыр-хана, 52а, 1 этаж<br><span data-open="11:00" data-close="01:00">11:00–01:00</span></p></div>
+          <div class="order"><p>Бешбармак из мясного ассорти<br><b>7&nbsp;990&nbsp;₸</b></p><button type="button" data-say="Хочу бешбармак из мясного ассорти из Sarqyt">Заказать бешбармак</button></div>
+        </li>
+        <li class="place">
+          <div><h3>Traveler's Coffee</h3><p>Кофе, завтраки, десерты</p></div>
+          <div class="where"><p>пр. Абилкайыр-хана, 67, 1 этаж<br><span data-open="07:00" data-close="01:00">07:00–01:00</span></p><p>пр. Абилкайыр-хана, 52а<br><span data-open="08:00" data-close="02:00">08:00–02:00</span></p></div>
+          <div class="order"><p>Капучино S<br><b>1&nbsp;190&nbsp;₸</b></p><button type="button" data-say="Хочу капучино S из Traveler's Coffee">Заказать капучино</button></div>
+        </li>
+        </ul>
+      </section>
+
+      <section class="phrases">
+        <h2>Пишите обычными словами</h2>
+        <div class="say">
+          <button type="button" data-say="Нас четверо, до 15 000 ₸, что-нибудь восточное">Нас четверо, до 15 000 ₸, что-нибудь восточное</button>
+          <button type="button" lang="kk" data-say="Екі адамға палау керек">Екі адамға палау керек</button>
+          <button type="button" data-say="Обед для офиса на 10 человек">Обед для офиса на 10 человек</button>
+          <button type="button" data-say="Из чего делают донер?">Из чего делают донер?</button>
+          <button type="button" data-say="Что есть без мяса до 3 000 ₸?">Что есть без мяса до 3 000 ₸?</button>
+          <button type="button" data-say="Во сколько закрывается Sarqyt?">Во сколько закрывается Sarqyt?</button>
+        </div>
+        <ul class="rules">
+          <li>Цены и часы работы гид берёт из меню и ничего не придумывает.</li>
+          <li>Готовый заказ получает оператор. Оплаты в прототипе нет.</li>
+          <li>Переписку и заказ можно стереть одной кнопкой.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <p>Проект команды для хакатона QUATATHON 2027. Меню и цены от 27.12.2026. Пишите только вымышленный адрес.</p>
+      <button type="button" data-say="Удалить мои данные">Удалить мои данные</button>
+    </footer>
   </div>
 
-  <form id="form" class="composer">
-    <label for="text" class="visually-hidden">Сообщение</label>
-    <textarea id="text" rows="1" maxlength="600" placeholder="Чего хочется?" enterkeyhint="send" autocomplete="off"></textarea>
-    <button type="submit" class="primary">Отправить</button>
-  </form>
+  <button type="button" id="open" class="open-chat"><span>Чего хочется?</span><b>Написать гиду</b></button>
+
+  <section id="chat" class="chat" aria-label="Чат с гидом">
+    <header class="bar">
+      <button type="button" id="close" class="quiet back" aria-label="Вернуться к ресторанам"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.500" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="bar-text">
+        <h2>Чат с гидом</h2>
+        <p>Учебный прототип</p>
+      </div>
+      <button type="button" id="restart" class="quiet">Начать заново</button>
+    </header>
+
+    <div id="log" class="log" role="log" tabindex="0" aria-label="Переписка с ботом"></div>
+
+    <div id="paused" class="paused" hidden>
+      <span>Вам ответит менеджер, бот молчит.</span>
+      <button type="button" id="resume" class="quiet">Вернуть бота</button>
+    </div>
+
+    <form id="form" class="composer">
+      <label for="text" class="visually-hidden">Сообщение</label>
+      <textarea id="text" rows="1" maxlength="600" placeholder="Чего хочется?" enterkeyhint="send" autocomplete="off"></textarea>
+      <button type="submit" class="primary">Отправить</button>
+    </form>
+  </section>
   <script src="chat.js" defer></script>
 </body>
 </html>

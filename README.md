@@ -63,7 +63,7 @@ WhatsApp → /webhook ─┐
 | `src/manager.ts` | Команды менеджера в WhatsApp |
 | `src/store.ts`, `schema.sql` | База данных |
 | `src/menu.data.ts` | Меню, собирается командой `npm run menu`, руками не менять |
-| `public/` | Веб-чат и панель |
+| `public/` | Сайт с веб-чатом и панель менеджера. Рисунки блюд свои, шрифты Onest и Unbounded по открытой лицензии OFL |
 | `test/` | Автоматические проверки |
 
 ## Команды менеджера в WhatsApp
