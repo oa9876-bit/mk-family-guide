@@ -1,4 +1,4 @@
-// Панель менеджера. Без пароля видны только обезличенные заказы и цифры.
+// Панель менеджера. Без верного пароля сервер не отдаёт никаких данных.
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const x = document.createElement(tag); if (cls) x.className = cls; if (text !== undefined) x.textContent = text; return x; };
 const money = (n) => Math.round(n).toLocaleString("ru-RU") + " ₸";
@@ -32,13 +32,13 @@ const act = (title, primary, run) => {
   return b;
 };
 
-function orderCard(o, full) {
+function orderCard(o) {
   const c = el("article", "card"); const head = el("div", "card-head");
   head.append(el("strong", "", `№${o.id}, ${o.restaurant}, ${money(o.subtotal)}`), el("span", "status " + o.status, STATUS[o.status]));
-  const where = o.type === "delivery" ? (full ? "Доставка: " + (o.address ?? "адрес удалён") : o.zone === "suburb" ? "Доставка за город" : "Доставка по городу") : "Самовывоз";
+  const where = o.type === "delivery" ? "Доставка: " + (o.address ?? "адрес удалён") + (o.zone === "suburb" ? " (за городом)" : "") : "Самовывоз";
   c.append(head, el("p", "meta", `${where}. К ${at(o.time)}. ${o.channel}`), el("p", "what", o.lines.map((l) => l.name + (l.qty > 1 ? ` ×${l.qty}` : "")).join(", ")));
   if (o.notes?.length) c.append(el("p", "warn", o.notes.join("; ")));
-  if (full && (o.status === "new" || o.status === "accepted")) {
+  if (o.status === "new" || o.status === "accepted") {
     const row = el("div", "actions");
     if (o.status === "new") row.append(act("Принять", true, () => api({ action: "status", id: o.id, status: "accepted" })));
     row.append(act("Отметить выполненным", o.status !== "new", () => api({ action: "status", id: o.id, status: "done" })), act("Отменить заказ", false, () => api({ action: "status", id: o.id, status: "cancelled" })));
@@ -63,12 +63,18 @@ function callCard(x) {
 
 function say(text, bad) { $("hint").textContent = text; $("hint").classList.toggle("bad", !!bad); }
 
+function lock(on) {
+  $("login").hidden = !on; $("logout").hidden = on; $("content").hidden = on;
+  if (on) for (const id of ["figures", "calls", "orders", "asks", "misses", "dishes"]) $(id).replaceChildren();
+}
+
 async function refresh() {
+  if (!key) return;
   try {
     const d = await api();
-    say(d.full ? "Обновлено " + at(d.now) + ". Данные за 7 дней." : "Демо без личных данных. Адреса, пожелания и ответы гостям открываются по паролю.");
-    $("login").hidden = d.full; $("logout").hidden = !d.full;
-    const f = $("figures"); f.hidden = false; f.replaceChildren();
+    say("Обновлено " + at(d.now) + ". Данные за 7 дней.");
+    lock(false);
+    const f = $("figures"); f.replaceChildren();
     for (const [k, v] of [["Заказов сегодня", d.today.count], ["Сумма сегодня", money(d.today.sum)], ["Средний чек, 7 дней", money(d.week.average)], ["Заказов за 7 дней", d.week.count], ["WhatsApp за месяц", `${d.whatsapp.sent} из ${d.whatsapp.free}`]]) {
       const box = el("div"); box.append(el("dt", "", k), el("dd", "", String(v))); f.append(box);
     }
@@ -77,14 +83,14 @@ async function refresh() {
     const calls = d.calls.filter((x) => x.open);
     if (![...$("calls").querySelectorAll("textarea")].some((x) => x.value || x === document.activeElement)) $("calls").replaceChildren(...calls.map(callCard));
     $("callsBox").hidden = !calls.length;
-    $("orders").replaceChildren(...(d.orders.length ? d.orders.map((o) => orderCard(o, d.full)) : [el("p", "empty", "Заказов ещё нет. Оформите пробный в чате, и он появится здесь.")]));
+    $("orders").replaceChildren(...(d.orders.length ? d.orders.map((o) => orderCard(o)) : [el("p", "empty", "Заказов ещё нет. Оформите пробный в чате, и он появится здесь.")]));
   } catch (e) {
-    if (e.status === 401) { key = ""; sessionStorage.removeItem("mk-panel"); $("login").hidden = false; $("logout").hidden = true; }
+    if (e.status === 401) { key = ""; sessionStorage.removeItem("mk-panel"); lock(true); }
     say(e.message || "Нет связи с сервером.", true);
   }
 }
 
 $("login").addEventListener("submit", async (e) => { e.preventDefault(); key = $("key").value; $("key").value = ""; sessionStorage.setItem("mk-panel", key); await refresh(); });
-$("logout").addEventListener("click", () => { key = ""; sessionStorage.removeItem("mk-panel"); refresh(); });
+$("logout").addEventListener("click", () => { key = ""; sessionStorage.removeItem("mk-panel"); lock(true); say("Вы вышли. Введите пароль, чтобы войти снова."); });
 refresh();
 setInterval(() => { if (!document.hidden) refresh(); }, 15000);

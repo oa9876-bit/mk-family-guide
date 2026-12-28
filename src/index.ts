@@ -135,20 +135,24 @@ async function panel(req: Request, env: Env): Promise<Response> {
   await store.init();
   const stop = await guard(req, env, store);
   if (stop) return stop;
-  const full = await isManager(req, env);
-  if (req.headers.get("x-panel-key") && !full) return json({ error: env.PANEL_KEY ? "Неверный пароль" : "В Cloudflare не задан секрет PANEL_KEY (не короче 8 знаков)" }, 401);
+  if (!(await isManager(req, env))) {
+    if (!env.PANEL_KEY || env.PANEL_KEY.length < 8) return json({ error: "Панель закрыта: в Cloudflare не задан секрет PANEL_KEY (не короче 8 знаков)" }, 401);
+    if (!req.headers.get("x-panel-key")) return json({ error: "Панель доступна только менеджеру. Введите пароль." }, 401);
+    // Подбор пароля: не больше 10 ошибок в минуту на всех.
+    if (!(await store.allowed("panelfail", 10, Date.now()))) return json({ error: "Слишком много неверных попыток, подождите минуту" }, 429);
+    return json({ error: "Неверный пароль" }, 401);
+  }
   const now = Date.now();
   const from = localMidnight(now) - 6 * 86_400_000;
-  const [orders, asks, misses, calls, sent] = await Promise.all([store.ordersSince(from), store.top("ask", from), store.top("miss", from), full ? store.calls(from) : [], store.get(store.monthKey(now))]);
+  const [orders, asks, misses, calls, sent] = await Promise.all([store.ordersSince(from), store.top("ask", from), store.top("miss", from), store.calls(from), store.get(store.monthKey(now))]);
   return json({
-    full, now,
+    now,
     today: stats(orders.filter((o) => o.createdAt >= localMidnight(now))), week: stats(orders), asks, misses,
     whatsapp: { sent, free: CONFIG.limits.whatsappMonthlyFree },
     calls: calls.map((c) => ({ id: c.id, note: c.note, open: !!c.open, at: c.at, channel: c.user_id.startsWith("wa:") ? "WhatsApp" : "веб-чат" })),
-    // Без пароля адреса, пожелания и id гостей не отдаём вообще.
     orders: orders.slice(0, 50).map((o) => ({
       id: o.id, restaurant: o.restaurant, channel: o.channel, lines: o.lines, subtotal: o.subtotal, status: o.status, createdAt: o.createdAt, time: o.order.time, type: o.order.type, zone: o.order.zone,
-      ...(full ? { address: o.order.address, pay: o.order.pay, courier: o.courier, notes: o.notes } : {}),
+      address: o.order.address, pay: o.order.pay, courier: o.courier, notes: o.notes,
     })),
   });
 }

@@ -19,8 +19,9 @@
     <button id="logout" class="quiet" type="button" hidden>Выйти</button>
   </header>
   <main class="wide">
-    <p id="hint" class="hint" role="status">Загружаю…</p>
-    <dl id="figures" class="figures" hidden></dl>
+    <p id="hint" class="hint" role="status">Введите пароль менеджера, чтобы увидеть заказы.</p>
+    <div id="content" hidden>
+    <dl id="figures" class="figures"></dl>
     <section class="section" id="callsBox" hidden><h2>Гости ждут менеджера</h2><div id="calls"></div></section>
     <section class="section"><h2>Последние заказы</h2><div id="orders"></div></section>
     <section class="section columns" aria-label="Спрос за 7 дней">
@@ -28,6 +29,7 @@
       <div><h2>Что искали и не нашли</h2><ol id="misses" class="top"></ol></div>
       <div><h2>Что заказывают</h2><ol id="dishes" class="top"></ol></div>
     </section>
+    </div>
   </main>
   <script src="panel.js" defer></script>
 </body>

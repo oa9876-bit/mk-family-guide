@@ -101,10 +101,10 @@ test("веб-чат отвечает так же и видит ответы ме
   assert.deepEqual(await poll(), ["Привет из панели"]); assert.deepEqual(await poll(), []);
 });
 
-test("панель без пароля не отдаёт адреса, с неверным паролем 401", async () => {
+test("панель без пароля и с неверным паролем не отдаёт ничего", async () => {
   const sid = randomUUID();
   for (const text of ["плов на одного", "да", "нет", "доставка", "в городе", "Секретная 77", "завтра в 15:00", "каспи", "да"]) await web(sid, { text });
-  const open = await panel(); assert.equal(open.data.full, false); assert.doesNotMatch(JSON.stringify(open.data), /Секретная|web:|7701/);
+  const open = await panel(); assert.equal(open.status, 401); assert.deepEqual(Object.keys(open.data), ["error"]);
   const full = await panel(undefined, "panel-key-1"); assert.match(JSON.stringify(full.data), /Секретная 77/);
   assert.equal((await panel(undefined, "wrong-key-1")).status, 401);
   const id = full.data.orders[0].id;
