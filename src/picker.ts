@@ -16,6 +16,11 @@ const likeIndex = (m: MenuItem, stems: string[]) => {
 
 /** Рестораны под запрос, лучший первым. */
 export function rankPlaces(req: Request, now: number): string[] {
+  const all = ranked(req, now);
+  const rest = all.filter((r) => !req.avoid?.includes(r));
+  return rest.length ? rest : all;
+}
+function ranked(req: Request, now: number): string[] {
   const all = RESTAURANTS.map((r) => r.name);
   if (req.restaurant) return [req.restaurant];
   let list: string[];

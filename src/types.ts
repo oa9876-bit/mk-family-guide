@@ -39,6 +39,7 @@ export interface Request {
   kids?: number;
   spicy?: boolean;          // false = без острого, true = хочет острое
   exclude: string[];        // что исключить: dairy, nuts, meat или слово из сообщения
+  avoid?: string[];         // рестораны, которые гость попросил не предлагать
   allergy?: boolean;
   protein?: string;
   kind?: Kind;
