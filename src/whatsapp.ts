@@ -42,7 +42,8 @@ export async function connectSandbox(env: Env, store: Store, origin: string, now
   const path = await sandboxPath(env);
   if (!path || vonage(env)) return "не используется";
   const done = "sandbox:" + path.slice(-12);
-  if (await store.get(done)) return "подключена";
+  // Пока ни одного сообщения не пришло, сообщаем адрес заново: вдруг песочница его не запомнила.
+  if ((await store.get(done)) && (await store.get("wa-in"))) return "подключена";
   if (!(await store.allowed("sandbox", 3, now))) return "подождите минуту и обновите страницу";
   const res = await fetch(D360 + "/configs/webhook", {
     method: "POST", headers: { "D360-API-KEY": sandboxKey(env), "content-type": "application/json" },
@@ -66,7 +67,9 @@ const USER_ID = /^[A-Z]{2}\.[\w.]{1,128}$/;
 /** Достаёт сообщения гостей. Статусы доставки, реакции и чужие номера пропускает. */
 export function parseIncoming(body: unknown, phoneNumberId: string | undefined): Incoming[] {
   const out: Incoming[] = [];
-  for (const entry of (body as any)?.entry ?? []) {
+  // Обычно сообщения лежат в entry → changes, а в старом формате 360dialog прямо в корне.
+  const entries = (body as any)?.entry ?? (Array.isArray((body as any)?.messages) ? [{ changes: [{ field: "messages", value: body }] }] : []);
+  for (const entry of entries) {
     for (const change of entry?.changes ?? []) {
       const v = change?.value;
       if (change?.field !== "messages" || !Array.isArray(v?.messages)) continue;
@@ -139,7 +142,7 @@ export async function send(env: Env, store: Store, to: string, r: Reply, now: nu
     if (res.code === 131030 && /^77\d{9}$/.test(to)) res = await post(env, { ...payload, to: "78" + to.slice(1) }).catch(() => res);
     // Временный сбой Meta: одна повторная попытка.
     if (!res.ok && [-1, 1, 2, 500, 502, 503, 130429, 131000, 131016, 131056].includes(res.code)) { await new Promise((ok) => setTimeout(ok, 1500)); res = await post(env, payload).catch(() => res); }
-    if (!res.ok) { console.error("WhatsApp отклонил сообщение, код", res.code); return false; }      // без номера и текста
+    if (!res.ok) { console.error("WhatsApp отклонил сообщение, код", res.code); await store.set("wa-fail", res.code); return false; }      // без номера и текста
     const n = await store.count(store.monthKey(now));
     if (n === CONFIG.limits.whatsappMonthlyWarn && !sandbox(env) && env.MANAGER_PHONE && to !== phone(env.MANAGER_PHONE)) {
       await send(env, store, phone(env.MANAGER_PHONE), { text: `Внимание: за месяц отправлено ${n} сообщений WhatsApp. Бесплатно ${CONFIG.limits.whatsappMonthlyFree}, дальше Meta берёт плату.` }, now);

@@ -59,8 +59,18 @@ function accept(raw: ArrayBuffer, number: string | undefined, env: Env, ctx: Exe
   if (failed.length) console.error("WhatsApp не доставил сообщение, коды", failed.join(", "));
   const list = number === undefined && vonage(env) ? fromVonage(body) : parseIncoming(body, number);
   // Meta ждёт быстрый ответ 200, поэтому сообщения обрабатываем уже после него.
+  ctx.waitUntil(note(env, list.length, failed[0]));
   if (list.length) ctx.waitUntil(processAll(list, env));
   return new Response("OK");
+}
+
+/** Счётчики для /api/health: видно, на каком шаге застряло сообщение. Текстов и номеров здесь нет. */
+async function note(env: Env, messages: number, failed?: number): Promise<void> {
+  const store = new Store(env.DB);
+  await store.init();
+  await store.count("wa-hook");
+  if (messages) await store.count("wa-in", messages);
+  if (failed) await store.set("wa-fail", failed);
 }
 
 async function processAll(list: Incoming[], env: Env): Promise<void> {
@@ -194,11 +204,15 @@ async function panelAction(req: Request, env: Env): Promise<Response> {
 
 /** Проверка для новичка: что уже настроено. Значения секретов не показываем, только есть или нет. */
 async function health(env: Env, origin: string): Promise<Response> {
-  let db = false; let box = "неизвестно";
-  try { const s = new Store(env.DB); await s.init(); await s.get("bot_off"); db = true; box = await connectSandbox(env, s, origin, Date.now()); } catch (e) { console.error("База недоступна:", (e as Error).message.slice(0, 100)); }
+  let db = false; let box = "неизвестно"; let log = {};
+  try { const s = new Store(env.DB); await s.init(); await s.get("bot_off"); db = true; box = await connectSandbox(env, s, origin, Date.now());
+    const [hooks, got, sent, fail] = await Promise.all([s.get("wa-hook"), s.get("wa-in"), s.get(s.monthKey(Date.now())), s.get("wa-fail")]);
+    log = { "пришло событий": hooks, "сообщений гостей": got, "ответов за месяц": sent, "код последней ошибки": fail || "нет" };
+  } catch (e) { console.error("База недоступна:", (e as Error).message.slice(0, 100)); }
   const has = (x?: string) => !!x?.trim();
   return json({
     "меню": `${MENU.length} блюд, ${RESTAURANTS.length} ресторанов, обновлено ${UPDATED}`, "база D1": db, "ИИ": !!env.AI, "песочница 360dialog": box, "песочница Vonage": vonage(env) ? "ключи добавлены" : "не используется",
+    "WhatsApp": log,
     "секреты": { WHATSAPP_TOKEN: has(env.WHATSAPP_TOKEN), APP_SECRET: has(env.APP_SECRET), VERIFY_TOKEN: has(env.VERIFY_TOKEN), PHONE_NUMBER_ID: has(env.PHONE_NUMBER_ID), MANAGER_PHONE: has(env.MANAGER_PHONE), D360_API_KEY: has(env.D360_API_KEY), VONAGE_API_KEY: has(env.VONAGE_API_KEY), VONAGE_API_SECRET: has(env.VONAGE_API_SECRET), PANEL_KEY: has(env.PANEL_KEY) },
   });
 }

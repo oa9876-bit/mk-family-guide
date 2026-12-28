@@ -161,7 +161,7 @@ test("песочница 360dialog: подключается сама, отве�
   globalThis.fetch = (async (u: string, o: RequestInit) => { calls.push({ url: String(u), key: new Headers(o.headers).get("d360-api-key"), body: JSON.parse(String(o.body)) }); return new Response("{}", { status: 201 }); }) as typeof fetch;
   const path = (await sandboxPath(env))!;
   for (let i = 0; i < 2; i++) assert.equal(((await (await call("/api/health")).json()) as any)["песочница 360dialog"], "подключена");
-  assert.deepEqual([...calls], [{ url: "https://waba-sandbox.360dialog.io/v1/configs/webhook", key: "sandbox-key", body: { url: "https://bot.test" + path } }]);
+  assert.deepEqual(calls[0], { url: "https://waba-sandbox.360dialog.io/v1/configs/webhook", key: "sandbox-key", body: { url: "https://bot.test" + path } });
   calls.length = 0;
   const post = async (to: string, who: object, text: string) => {
     const message = { id: "wamid.s" + ++n, ...who, timestamp: String(Math.floor(Date.now() / 1000)), type: "text", text: { body: text } };
@@ -175,6 +175,10 @@ test("песочница 360dialog: подключается сама, отве�
   assert.equal(calls.length, 7); assert.ok(calls.every((c) => c.body.to === "77010000021" && c.url.endsWith("/v1/messages") && c.key === "sandbox-key"));
   await post(path, { from_user_id: "KZ.12345" }, "плов");
   assert.equal(calls.at(-1)!.body.recipient, "KZ.12345"); assert.equal(calls.at(-1)!.body.to, undefined);
+  const old = await call(path, { method: "POST", body: JSON.stringify({ messages: [{ id: "wamid.old", from: "77010000022", timestamp: String(Math.floor(Date.now() / 1000)), type: "text", text: { body: "плов" } }] }) });
+  await Promise.all(waits.splice(0)); assert.equal(old.status, 200); assert.equal(calls.at(-1)!.body.to, "77010000022");
+  const before = calls.length; const health = (await (await call("/api/health")).json()) as any;
+  assert.equal(calls.length, before); assert.ok(health.WhatsApp["сообщений гостей"] >= 9);
   env.D360_API_KEY = undefined; assert.equal(await post(path, { from: "77010000021" }, "плов"), 403);
 });
 
