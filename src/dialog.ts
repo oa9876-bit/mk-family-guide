@@ -44,11 +44,12 @@ const label = (lang: Lang, x: string) => (known("x_" + x) ? t(lang, "x_" + x) : 
 const addNote = (s: Session, n: string) => { if (!s.notes.includes(n)) s.notes.push(n); };
 
 export async function handle(s: Session, input: Input, ctx: Ctx): Promise<Reply[]> {
-  // 1. Менеджер подключён: бот молчит, пока его не вернут или не выйдет время.
+  // 1. Менеджер подключён: бот молчит, пока его не вернут или не выйдет время. Удаление данных работает всегда.
   if (s.pausedUntil) {
-    const back = input.button === "resume" || parse(input.text, ctx.now).intents.has("resume");
+    const said = parse(input.text, ctx.now).intents;
+    const back = input.button === "resume" || said.has("resume");
     if (back) { delete s.pausedUntil; return [{ text: t(s.lang, "resumed"), buttons: btn(s, "menu") }]; }
-    if (ctx.now < s.pausedUntil) { await ctx.forward(input.text); return []; }
+    if (ctx.now < s.pausedUntil && !said.has("delete")) { await ctx.forward(input.text); return []; }
     delete s.pausedUntil;
   }
   if (input.media) return [{ text: t(s.lang, "media"), buttons: btn(s, "menu", "manager") }];

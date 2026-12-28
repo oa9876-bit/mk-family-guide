@@ -10,7 +10,7 @@ import { t } from "./texts.ts";
 import { localMidnight } from "./time.ts";
 import type { OrderStatus } from "./types.ts";
 import { fromVonage, vonage } from "./vonage.ts";
-import { connectSandbox, failures, parseIncoming, phone, sandboxPath, send, validSignature, verifyWebhook, type Incoming } from "./whatsapp.ts";
+import { connectSandbox, failures, parseIncoming, phone, sandboxPath, secondBox, send, validSignature, verifyWebhook, type Incoming } from "./whatsapp.ts";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
@@ -47,29 +47,33 @@ async function webhook(req: Request, env: Env, ctx: ExecutionContext): Promise<R
 /** Запасной путь через песочницу 360dialog или Vonage: вместо подписи проверяем секретный адрес. */
 async function sandboxWebhook(req: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {
   const raw = await req.arrayBuffer();
-  const secret = await sandboxPath(env);
-  if (!secret || raw.byteLength > 1_000_000 || (await hash(path)) !== (await hash(secret))) return new Response("Forbidden", { status: 403 });
-  return accept(raw, undefined, env, ctx);
+  if (raw.byteLength > 1_000_000) return new Response("Forbidden", { status: 403 });
+  for (const e of [env, secondBox(env)]) {
+    const secret = e && (await sandboxPath(e));
+    if (secret && (await hash(path)) === (await hash(secret))) return accept(raw, undefined, e, ctx, secret.slice(-12));
+  }
+  return new Response("Forbidden", { status: 403 });
 }
 
-function accept(raw: ArrayBuffer, number: string | undefined, env: Env, ctx: ExecutionContext): Response {
+function accept(raw: ArrayBuffer, number: string | undefined, env: Env, ctx: ExecutionContext, box?: string): Response {
   let body: unknown;
   try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { return new Response("Bad request", { status: 400 }); }
   const failed = failures(body);
   if (failed.length) console.error("WhatsApp не доставил сообщение, коды", failed.join(", "));
   const list = number === undefined && vonage(env) ? fromVonage(body) : parseIncoming(body, number);
   // Meta ждёт быстрый ответ 200, поэтому сообщения обрабатываем уже после него.
-  ctx.waitUntil(note(env, list.length, failed[0]));
+  ctx.waitUntil(note(env, list.length, failed[0], box));
   if (list.length) ctx.waitUntil(processAll(list, env));
   return new Response("OK");
 }
 
 /** Счётчики для /api/health: видно, на каком шаге застряло сообщение. Текстов и номеров здесь нет. */
-async function note(env: Env, messages: number, failed?: number): Promise<void> {
+async function note(env: Env, messages: number, failed?: number, box?: string): Promise<void> {
   const store = new Store(env.DB);
   await store.init();
   await store.count("wa-hook");
   await store.set("wa-last", Date.now());
+  if (box) await store.set("last:" + box, Date.now());
   if (messages) await store.count("wa-in", messages);
   if (failed) await store.set("wa-fail", failed);
 }
@@ -97,6 +101,7 @@ async function processOne(m: Incoming, env: Env, store: Store): Promise<void> {
   }
   if (!(await store.allowed(user, CONFIG.limits.messagesPerMinute, now))) return;      // спам: молчим, чтобы не тратить лимит
   if (await store.get("bot_off")) return;
+  if (env.SECOND) await store.set("box2:" + user, 1);          // чтобы ответ менеджера ушёл через тот же ключ
   for (const r of await talk(env, store, user, { text: m.text.slice(0, 2000), button: m.button, media: m.media }, now)) await send(env, store, m.from, r, now);
 }
 
@@ -209,15 +214,16 @@ async function panelAction(req: Request, env: Env): Promise<Response> {
 
 /** Проверка для новичка: что уже настроено. Значения секретов не показываем, только есть или нет. */
 async function health(env: Env, origin: string): Promise<Response> {
-  let db = false; let box = "неизвестно"; let log = {};
+  let db = false; let box = "неизвестно"; let box2 = "не используется"; let log = {};
   try { const s = new Store(env.DB); await s.init(); await s.get("bot_off"); db = true; box = await connectSandbox(env, s, origin, Date.now());
+    const second = secondBox(env); if (second) box2 = await connectSandbox(second, s, origin, Date.now());
     const [last, hooks, got, sent, fail] = await Promise.all([s.get("wa-last"), s.get("wa-hook"), s.get("wa-in"), s.get(s.monthKey(Date.now())), s.get("wa-fail")]);
     log = { "последнее событие": last ? `${Math.round((Date.now() - Number(last)) / 60_000)} мин назад` : "неизвестно", "пришло событий": hooks, "сообщений гостей": got, "ответов за месяц": sent, "код последней ошибки": fail || "нет" };
   } catch (e) { console.error("База недоступна:", (e as Error).message.slice(0, 100)); }
   const has = (x?: string) => !!x?.trim();
   return json({
-    "меню": `${MENU.length} блюд, ${RESTAURANTS.length} ресторанов, обновлено ${UPDATED}`, "база D1": db, "ИИ": !!env.AI, "песочница 360dialog": box, "песочница Vonage": vonage(env) ? "ключи добавлены" : "не используется",
+    "меню": `${MENU.length} блюд, ${RESTAURANTS.length} ресторанов, обновлено ${UPDATED}`, "база D1": db, "ИИ": !!env.AI, "песочница 360dialog": box, "второй телефон": box2, "песочница Vonage": vonage(env) ? "ключи добавлены" : "не используется",
     "WhatsApp": log,
-    "секреты": { WHATSAPP_TOKEN: has(env.WHATSAPP_TOKEN), APP_SECRET: has(env.APP_SECRET), VERIFY_TOKEN: has(env.VERIFY_TOKEN), PHONE_NUMBER_ID: has(env.PHONE_NUMBER_ID), MANAGER_PHONE: has(env.MANAGER_PHONE), D360_API_KEY: has(env.D360_API_KEY), VONAGE_API_KEY: has(env.VONAGE_API_KEY), VONAGE_API_SECRET: has(env.VONAGE_API_SECRET), PANEL_KEY: has(env.PANEL_KEY) },
+    "секреты": { WHATSAPP_TOKEN: has(env.WHATSAPP_TOKEN), APP_SECRET: has(env.APP_SECRET), VERIFY_TOKEN: has(env.VERIFY_TOKEN), PHONE_NUMBER_ID: has(env.PHONE_NUMBER_ID), MANAGER_PHONE: has(env.MANAGER_PHONE), D360_API_KEY: has(env.D360_API_KEY), D360_API_KEY_2: has(env.D360_API_KEY_2), VONAGE_API_KEY: has(env.VONAGE_API_KEY), VONAGE_API_SECRET: has(env.VONAGE_API_SECRET), PANEL_KEY: has(env.PANEL_KEY) },
   });
 }

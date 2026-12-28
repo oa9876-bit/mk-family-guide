@@ -30,6 +30,9 @@ export const sandboxKey = (env: Env) => env.D360_API_KEY?.match(/[\w+/=-]{10,}/)
 /** Работаем через песочницу (Vonage или 360dialog), а не через номер Meta. */
 export const sandbox = (env: Env) => vonage(env) || !!sandboxKey(env);
 
+/** Настройки для второго телефона: всё то же, но ключ другой. */
+export const secondBox = (env: Env): Env | undefined => (env.D360_API_KEY_2?.trim() && !vonage(env) ? { ...env, D360_API_KEY: env.D360_API_KEY_2, SECOND: true } : undefined);
+
 /** Подпись песочниц не проверяем, вместо неё адрес webhook содержит секретный хвост. Он получается из ключа. */
 export async function sandboxPath(env: Env): Promise<string | undefined> {
   if (!sandbox(env)) return undefined;
@@ -41,13 +44,13 @@ export async function sandboxPath(env: Env): Promise<string | undefined> {
 export async function connectSandbox(env: Env, store: Store, origin: string, now: number): Promise<string> {
   const path = await sandboxPath(env);
   if (!path || vonage(env)) return "не используется";
-  if (now - Number((await store.get("wa-last")) ?? 0) < 600_000) return "подключена";
-  if (!(await store.allowed("sandbox", 3, now))) return "подождите минуту и обновите страницу";
+  if (now - Number((await store.get("last:" + path.slice(-12))) ?? 0) < 600_000) return "подключена";
+  if (!(await store.allowed("sandbox", 6, now))) return "подождите минуту и обновите страницу";
   const res = await fetch(D360 + "/configs/webhook", {
     method: "POST", headers: { "D360-API-KEY": sandboxKey(env), "content-type": "application/json" },
     body: JSON.stringify({ url: origin + path }), signal: AbortSignal.timeout(8000),
   }).catch(() => undefined);
-  if (!res?.ok) return res?.status === 401 ? `ключ D360_API_KEY не подошёл, в нём ${sandboxKey(env).length} знаков` : `не подключилась, код ${res?.status ?? "нет связи"}`;
+  if (!res?.ok) return res?.status === 401 ? `ключ D360_API_KEY${env.SECOND ? "_2" : ""} не подошёл, в нём ${sandboxKey(env).length} знаков` : `не подключилась, код ${res?.status ?? "нет связи"}`;
   return "подключена, адрес бота передан заново";
 }
 

@@ -8,7 +8,7 @@ import { Store } from "./store.ts";
 import { t } from "./texts.ts";
 import { when } from "./time.ts";
 import type { Reply, SavedOrder } from "./types.ts";
-import { phone, sandbox, send } from "./whatsapp.ts";
+import { phone, sandbox, secondBox, send } from "./whatsapp.ts";
 
 export const channelOf = (user: string) => (user.startsWith("wa:") ? "WhatsApp" : "веб-чат");
 
@@ -79,7 +79,8 @@ export async function talk(env: Env, store: Store, user: string, input: Input, n
 
 /** Ответ менеджера гостю: в WhatsApp сразу, в веб-чат через базу. */
 export async function toGuest(env: Env, store: Store, user: string, text: string, now: number): Promise<boolean> {
-  if (user.startsWith("wa:")) return send(env, store, user.slice(3), { text }, now);
+  // Гостю со второго телефона песочницы отвечаем его ключом.
+  if (user.startsWith("wa:")) return send(((await store.get("box2:" + user)) && secondBox(env)) || env, store, user.slice(3), { text }, now);
   await store.pushOut(user, text, now);
   return true;
 }

@@ -7,6 +7,7 @@ PHONE_NUMBER_ID=
 MANAGER_PHONE=
 # Запасной путь вместо Meta: ключ песочницы 360dialog
 D360_API_KEY=
+D360_API_KEY_2=
 # Второй запасной путь: песочница Vonage
 VONAGE_API_KEY=
 VONAGE_API_SECRET=

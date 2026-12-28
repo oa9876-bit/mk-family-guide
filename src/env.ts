@@ -9,6 +9,8 @@ export interface Env {
   VERIFY_TOKEN?: string;      // придуманное слово для проверки webhook
   PHONE_NUMBER_ID?: string;   // id номера в Meta
   D360_API_KEY?: string;      // запасной путь: ключ песочницы 360dialog, если номер Meta недоступен
+  D360_API_KEY_2?: string;    // ключ второго телефона: песочница отвечает только тому номеру, который получил ключ
+  SECOND?: boolean;           // не секрет: пометка, что гость пишет со второго телефона
   VONAGE_API_KEY?: string;    // второй запасной путь: ключ и секрет песочницы Vonage
   VONAGE_API_SECRET?: string;
   VONAGE_NUMBER?: string;     // номер песочницы, если он не 14157386102

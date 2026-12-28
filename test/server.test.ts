@@ -7,7 +7,7 @@ import { verify } from "../src/ai.ts";
 import type { Env } from "../src/env.ts";
 import app from "../src/index.ts";
 import { SCHEMA, Store } from "../src/store.ts";
-import { phone, sandboxKey, sandboxPath, toWhatsApp } from "../src/whatsapp.ts";
+import { phone, sandboxKey, sandboxPath, secondBox, toWhatsApp } from "../src/whatsapp.ts";
 import { fromVonage } from "../src/vonage.ts";
 import { fakeD1 } from "./d1.ts";
 
@@ -160,7 +160,6 @@ test("песочница 360dialog: подключается сама, отве�
   const calls: { url: string; key: string | null; body: any }[] = [];
   globalThis.fetch = (async (u: string, o: RequestInit) => { calls.push({ url: String(u), key: new Headers(o.headers).get("d360-api-key"), body: JSON.parse(String(o.body)) }); return new Response("{}", { status: 201 }); }) as typeof fetch;
   const path = (await sandboxPath(env))!;
-  await new Store(db).set("wa-last", 0);                    // сообщений давно нет: адрес передаём заново
   for (let i = 0; i < 2; i++) assert.match(((await (await call("/api/health")).json()) as any)["песочница 360dialog"], /^подключена, адрес/);
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0], { url: "https://waba-sandbox.360dialog.io/v1/configs/webhook", key: "sandbox-key", body: { url: "https://bot.test" + path } });
@@ -182,6 +181,28 @@ test("песочница 360dialog: подключается сама, отве�
   const before = calls.length; const health = (await (await call("/api/health")).json()) as any;
   assert.equal(calls.length, before); assert.ok(health.WhatsApp["сообщений гостей"] >= 9);
   env.D360_API_KEY = undefined; assert.equal(await post(path, { from: "77010000021" }, "плов"), 403);
+});
+
+test("второй телефон песочницы: свой адрес и свой ключ, ответ менеджера уходит туда же", async () => {
+  Object.assign(env, { D360_API_KEY: "first-key-123", D360_API_KEY_2: "second-key-456" });
+  const calls: { url: string; key: string | null; body: any }[] = [];
+  globalThis.fetch = (async (u: string, o: RequestInit) => { calls.push({ url: String(u), key: new Headers(o.headers).get("d360-api-key"), body: JSON.parse(String(o.body)) }); return new Response("{}", { status: 201 }); }) as typeof fetch;
+  assert.match(((await (await call("/api/health")).json()) as any)["второй телефон"], /^подключена/);
+  assert.deepEqual(calls.map((c) => c.key), ["first-key-123", "second-key-456"]);
+  const [one, two] = [(await sandboxPath(env))!, (await sandboxPath(secondBox(env)!))!]; assert.notEqual(one, two);
+  const post = async (to: string, from: string, text: string) => {
+    calls.length = 0;
+    const r = await call(to, { method: "POST", body: JSON.stringify({ entry: [{ changes: [{ field: "messages", value: { messages: [{ id: "wamid.b" + ++n, from, timestamp: String(Math.floor(Date.now() / 1000)), type: "text", text: { body: text } }] } }] }] }) });
+    await Promise.all(waits.splice(0)); return r.status;
+  };
+  assert.equal(await post(one, "77010000041", "плов"), 200); assert.deepEqual(calls.map((c) => [c.key, c.body.to]), [["first-key-123", "77010000041"]]);
+  assert.equal(await post(two, "77010000042", "плов"), 200); assert.deepEqual(calls.map((c) => [c.key, c.body.to]), [["second-key-456", "77010000042"]]);
+  await post(two, "77010000042", "позовите менеджера");
+  const id = (await panel(undefined, "panel-key-1")).data.calls.find((x: any) => x.open && x.channel === "WhatsApp").id;
+  calls.length = 0; await panel({ action: "reply", id, text: "Здравствуйте" }, "panel-key-1");
+  assert.deepEqual(calls.map((c) => [c.key, c.body.to]), [["second-key-456", "77010000042"]]);
+  await post(two, "77010000042", "удалить мои данные");
+  assert.equal(await new Store(db).get("box2:wa:77010000042"), 0);
 });
 
 test("ключ песочницы достаётся из кавычек и целого сообщения", () => {

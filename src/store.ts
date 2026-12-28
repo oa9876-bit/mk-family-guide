@@ -111,7 +111,7 @@ export class Store {
       this.db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user),
       this.db.prepare("DELETE FROM calls WHERE user_id = ?").bind(user),
       this.db.prepare("DELETE FROM outbox WHERE user_id = ?").bind(user),
-      this.db.prepare("DELETE FROM counters WHERE name LIKE ?").bind(`rate:${user}:%`),
+      this.db.prepare("DELETE FROM counters WHERE name LIKE ? OR name = ?").bind(`rate:${user}:%`, "box2:" + user),
     ]);
   }
 
@@ -171,6 +171,7 @@ export class Store {
     await this.db.batch([
       this.db.prepare("DELETE FROM processed WHERE at < ?").bind(now - 8 * day),
       this.db.prepare("DELETE FROM sessions WHERE updated_at < ?").bind(now - 30 * day),
+      this.db.prepare("DELETE FROM counters WHERE name LIKE 'box2:%' AND substr(name, 6) NOT IN (SELECT user_id FROM sessions)"),
       this.db.prepare("DELETE FROM outbox WHERE at < ?").bind(now - day),
       this.db.prepare("DELETE FROM calls WHERE at < ?").bind(now - 30 * day),
       this.db.prepare("DELETE FROM counters WHERE name LIKE 'rate:%' AND CAST(substr(name, -8) AS INTEGER) < ?").bind(Math.floor(now / 60_000) - 5),
