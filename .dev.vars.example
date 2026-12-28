@@ -5,4 +5,6 @@ APP_SECRET=
 VERIFY_TOKEN=
 PHONE_NUMBER_ID=
 MANAGER_PHONE=
+# Запасной путь вместо Meta: ключ песочницы 360dialog
+D360_API_KEY=
 PANEL_KEY=

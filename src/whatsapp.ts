@@ -22,6 +22,43 @@ export async function validSignature(raw: ArrayBuffer, header: string | null, se
   return crypto.subtle.verify("HMAC", key, sig, raw);      // сравнение за постоянное время
 }
 
+// ── Запасной путь: песочница 360dialog. Формат сообщений тот же, что у Meta, отличаются адрес и ключ. ──
+const D360 = "https://waba-sandbox.360dialog.io/v1";
+export const sandbox = (env: Env) => !!env.D360_API_KEY?.trim();
+
+/** Песочница не подписывает сообщения, поэтому адрес webhook содержит секретный хвост. Он получается из ключа. */
+export async function sandboxPath(env: Env): Promise<string | undefined> {
+  if (!sandbox(env)) return undefined;
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mk-webhook:" + env.D360_API_KEY!.trim()));
+  return "/webhook/" + [...new Uint8Array(d).slice(0, 20)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/** Один раз сообщает песочнице адрес бота. Возвращает понятный статус для /api/health. */
+export async function connectSandbox(env: Env, store: Store, origin: string, now: number): Promise<string> {
+  const path = await sandboxPath(env);
+  if (!path) return "не используется";
+  const done = "sandbox:" + path.slice(-12);
+  if (await store.get(done)) return "подключена";
+  if (!(await store.allowed("sandbox", 3, now))) return "подождите минуту и обновите страницу";
+  const res = await fetch(D360 + "/configs/webhook", {
+    method: "POST", headers: { "D360-API-KEY": env.D360_API_KEY!.trim(), "content-type": "application/json" },
+    body: JSON.stringify({ url: origin + path }), signal: AbortSignal.timeout(8000),
+  }).catch(() => undefined);
+  if (!res?.ok) return res?.status === 401 ? "ключ D360_API_KEY не подошёл" : `не подключилась, код ${res?.status ?? "нет связи"}`;
+  await store.set(done, 1);
+  return "подключена";
+}
+
+/** Meta принимает сообщение сразу, а об отказе сообщает позже. Возвращает коды таких отказов для журнала. */
+export function failures(body: unknown): number[] {
+  return ((body as any)?.entry ?? []).flatMap((e: any) => e?.changes ?? []).flatMap((c: any) => c?.value?.statuses ?? [])
+    .filter((s: any) => s?.status === "failed").map((s: any) => Number(s.errors?.[0]?.code) || 0);
+}
+
+/** Номер телефона или id гостя, который скрыл свой номер (у Meta он вида KZ.123…). */
+const PHONE = /^\d{6,20}$/;
+const USER_ID = /^[A-Z]{2}\.[\w.]{1,128}$/;
+
 /** Достаёт сообщения гостей. Статусы доставки, реакции и чужие номера пропускает. */
 export function parseIncoming(body: unknown, phoneNumberId: string | undefined): Incoming[] {
   const out: Incoming[] = [];
@@ -31,8 +68,9 @@ export function parseIncoming(body: unknown, phoneNumberId: string | undefined):
       if (change?.field !== "messages" || !Array.isArray(v?.messages)) continue;
       if (phoneNumberId && v.metadata?.phone_number_id !== phoneNumberId) continue;
       for (const m of v.messages) {
-        if (typeof m?.id !== "string" || typeof m?.from !== "string" || !/^\d{6,20}$/.test(m.from)) continue;
-        const base = { id: m.id, from: m.from, at: Number(m.timestamp) * 1000 || 0 };
+        const from = m?.from ?? m?.from_user_id;
+        if (typeof m?.id !== "string" || typeof from !== "string" || !(PHONE.test(from) || USER_ID.test(from))) continue;
+        const base = { id: m.id, from, at: Number(m.timestamp) * 1000 || 0 };
         if (m.type === "text") out.push({ ...base, text: String(m.text?.body ?? "") });
         else if (m.type === "interactive") {
           const r = m.interactive?.button_reply ?? m.interactive?.list_reply;
@@ -48,7 +86,7 @@ const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" 
 
 /** Один ответ бота превращает в одно сообщение WhatsApp: текст вместе с кнопками, чтобы не тратить лимит. */
 export function toWhatsApp(to: string, r: Reply): Record<string, unknown>[] {
-  const base = { messaging_product: "whatsapp", recipient_type: "individual", to };
+  const base = { messaging_product: "whatsapp", recipient_type: "individual", ...(USER_ID.test(to) ? { recipient: to } : { to }) };
   const text = (body: string) => ({ ...base, type: "text", text: { body: cut(body, 4096), preview_url: false } });
   if (!r.buttons?.length) return [text(r.text)];
   // У сообщения с кнопками текст до 1024 знаков. Длинный список блюд отправляем отдельно.
@@ -74,8 +112,11 @@ export function toWhatsApp(to: string, r: Reply): Record<string, unknown>[] {
 }
 
 async function post(env: Env, payload: Record<string, unknown>): Promise<{ ok: boolean; code: number }> {
-  const res = await fetch(`https://graph.facebook.com/${CONFIG.graphVersion}/${env.PHONE_NUMBER_ID}/messages`, {
-    method: "POST", headers: { authorization: `Bearer ${env.WHATSAPP_TOKEN}`, "content-type": "application/json" },
+  const [url, auth]: [string, Record<string, string>] = sandbox(env)
+    ? [D360 + "/messages", { "D360-API-KEY": env.D360_API_KEY!.trim() }]
+    : [`https://graph.facebook.com/${CONFIG.graphVersion}/${env.PHONE_NUMBER_ID}/messages`, { authorization: `Bearer ${env.WHATSAPP_TOKEN}` }];
+  const res = await fetch(url, {
+    method: "POST", headers: { ...auth, "content-type": "application/json" },
     body: JSON.stringify(payload), signal: AbortSignal.timeout(8000),
   });
   if (res.ok) return { ok: true, code: 0 };
@@ -85,7 +126,7 @@ async function post(env: Env, payload: Record<string, unknown>): Promise<{ ok: b
 
 /** Отправляет ответ и считает сообщения за месяц. Возвращает false, если Meta не приняла. */
 export async function send(env: Env, store: Store, to: string, r: Reply, now: number): Promise<boolean> {
-  if (!env.WHATSAPP_TOKEN || !env.PHONE_NUMBER_ID) { console.warn("WhatsApp не настроен: нет токена или номера"); return false; }
+  if (!sandbox(env) && (!env.WHATSAPP_TOKEN || !env.PHONE_NUMBER_ID)) { console.warn("WhatsApp не настроен: нет токена или номера"); return false; }
   for (const payload of toWhatsApp(to, r)) {
     let res = await post(env, payload).catch(() => ({ ok: false, code: -1 }));
     // У тестового номера казахстанские получатели иногда записаны в формате 787… вместо 77…
@@ -94,7 +135,7 @@ export async function send(env: Env, store: Store, to: string, r: Reply, now: nu
     if (!res.ok && [-1, 1, 2, 500, 502, 503, 130429, 131000, 131016, 131056].includes(res.code)) { await new Promise((ok) => setTimeout(ok, 1500)); res = await post(env, payload).catch(() => res); }
     if (!res.ok) { console.error("WhatsApp отклонил сообщение, код", res.code); return false; }      // без номера и текста
     const n = await store.count(store.monthKey(now));
-    if (n === CONFIG.limits.whatsappMonthlyWarn && env.MANAGER_PHONE && to !== phone(env.MANAGER_PHONE)) {
+    if (n === CONFIG.limits.whatsappMonthlyWarn && !sandbox(env) && env.MANAGER_PHONE && to !== phone(env.MANAGER_PHONE)) {
       await send(env, store, phone(env.MANAGER_PHONE), { text: `Внимание: за месяц отправлено ${n} сообщений WhatsApp. Бесплатно ${CONFIG.limits.whatsappMonthlyFree}, дальше Meta берёт плату.` }, now);
     }
   }
