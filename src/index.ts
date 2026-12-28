@@ -9,7 +9,7 @@ import { Store } from "./store.ts";
 import { t } from "./texts.ts";
 import { localMidnight } from "./time.ts";
 import type { OrderStatus } from "./types.ts";
-import { parseIncoming, phone, send, validSignature, verifyWebhook, type Incoming } from "./whatsapp.ts";
+import { connectSandbox, failures, parseIncoming, phone, sandboxPath, send, validSignature, verifyWebhook, type Incoming } from "./whatsapp.ts";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
@@ -21,11 +21,12 @@ export default {
       const route = `${req.method} ${url.pathname.replace(/\/+$/, "")}`;
       if (route === "GET /webhook") return verifyWebhook(url, env);
       if (route === "POST /webhook") return await webhook(req, env, ctx);
+      if (route.startsWith("POST /webhook/")) return await sandboxWebhook(req, env, ctx, url.pathname);
       if (route === "POST /api/chat") return await chat(req, env, ctx);
       if (route === "POST /api/poll") return await poll(req, env);
       if (route === "GET /api/panel") return await panel(req, env);
       if (route === "POST /api/panel") return await panelAction(req, env);
-      if (route === "GET /api/health") return await health(env);
+      if (route === "GET /api/health") return await health(env, url.origin);
       return json({ error: "Такой страницы нет" }, 404);
     } catch (e) {
       console.error("Ошибка", req.method, url.pathname, (e as Error).message.slice(0, 200));
@@ -39,9 +40,23 @@ export default {
 async function webhook(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const raw = await req.arrayBuffer();
   if (raw.byteLength > 1_000_000 || !(await validSignature(raw, req.headers.get("x-hub-signature-256"), env.APP_SECRET))) return new Response("Forbidden", { status: 403 });
+  return accept(raw, env.PHONE_NUMBER_ID, env, ctx);
+}
+
+/** Запасной путь через песочницу 360dialog: вместо подписи проверяем секретный адрес. */
+async function sandboxWebhook(req: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {
+  const raw = await req.arrayBuffer();
+  const secret = await sandboxPath(env);
+  if (!secret || raw.byteLength > 1_000_000 || (await hash(path)) !== (await hash(secret))) return new Response("Forbidden", { status: 403 });
+  return accept(raw, undefined, env, ctx);
+}
+
+function accept(raw: ArrayBuffer, number: string | undefined, env: Env, ctx: ExecutionContext): Response {
   let body: unknown;
   try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { return new Response("Bad request", { status: 400 }); }
-  const list = parseIncoming(body, env.PHONE_NUMBER_ID);
+  const failed = failures(body);
+  if (failed.length) console.error("WhatsApp не доставил сообщение, коды", failed.join(", "));
+  const list = parseIncoming(body, number);
   // Meta ждёт быстрый ответ 200, поэтому сообщения обрабатываем уже после него.
   if (list.length) ctx.waitUntil(processAll(list, env));
   return new Response("OK");
@@ -177,12 +192,12 @@ async function panelAction(req: Request, env: Env): Promise<Response> {
 }
 
 /** Проверка для новичка: что уже настроено. Значения секретов не показываем, только есть или нет. */
-async function health(env: Env): Promise<Response> {
-  let db = false;
-  try { const s = new Store(env.DB); await s.init(); await s.get("bot_off"); db = true; } catch (e) { console.error("База недоступна:", (e as Error).message.slice(0, 100)); }
+async function health(env: Env, origin: string): Promise<Response> {
+  let db = false; let box = "неизвестно";
+  try { const s = new Store(env.DB); await s.init(); await s.get("bot_off"); db = true; box = await connectSandbox(env, s, origin, Date.now()); } catch (e) { console.error("База недоступна:", (e as Error).message.slice(0, 100)); }
   const has = (x?: string) => !!x?.trim();
   return json({
-    "меню": `${MENU.length} блюд, ${RESTAURANTS.length} ресторанов, обновлено ${UPDATED}`, "база D1": db, "ИИ": !!env.AI,
-    "секреты": { WHATSAPP_TOKEN: has(env.WHATSAPP_TOKEN), APP_SECRET: has(env.APP_SECRET), VERIFY_TOKEN: has(env.VERIFY_TOKEN), PHONE_NUMBER_ID: has(env.PHONE_NUMBER_ID), MANAGER_PHONE: has(env.MANAGER_PHONE), PANEL_KEY: has(env.PANEL_KEY) },
+    "меню": `${MENU.length} блюд, ${RESTAURANTS.length} ресторанов, обновлено ${UPDATED}`, "база D1": db, "ИИ": !!env.AI, "песочница 360dialog": box,
+    "секреты": { WHATSAPP_TOKEN: has(env.WHATSAPP_TOKEN), APP_SECRET: has(env.APP_SECRET), VERIFY_TOKEN: has(env.VERIFY_TOKEN), PHONE_NUMBER_ID: has(env.PHONE_NUMBER_ID), MANAGER_PHONE: has(env.MANAGER_PHONE), D360_API_KEY: has(env.D360_API_KEY), PANEL_KEY: has(env.PANEL_KEY) },
   });
 }

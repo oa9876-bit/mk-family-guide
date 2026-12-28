@@ -8,6 +8,7 @@ export interface Env {
   APP_SECRET?: string;        // секрет приложения Meta, им проверяем подпись
   VERIFY_TOKEN?: string;      // придуманное слово для проверки webhook
   PHONE_NUMBER_ID?: string;   // id номера в Meta
+  D360_API_KEY?: string;      // запасной путь: ключ песочницы 360dialog, если номер Meta недоступен
   MANAGER_PHONE?: string;     // номер менеджера
   PANEL_KEY?: string;         // пароль панели менеджера
 }

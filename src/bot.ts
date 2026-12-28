@@ -8,13 +8,14 @@ import { Store } from "./store.ts";
 import { t } from "./texts.ts";
 import { when } from "./time.ts";
 import type { Reply, SavedOrder } from "./types.ts";
-import { phone, send } from "./whatsapp.ts";
+import { phone, sandbox, send } from "./whatsapp.ts";
 
 export const channelOf = (user: string) => (user.startsWith("wa:") ? "WhatsApp" : "веб-чат");
 
-/** Сообщение менеджеру в WhatsApp. Если его номер не задан, всё равно видно в панели. */
+/** Сообщение менеджеру в WhatsApp. Если его номер не задан, всё равно видно в панели.
+ *  Песочница пишет только одному гостю и считает каждую попытку, поэтому там менеджер работает через панель. */
 export async function notify(env: Env, store: Store, text: string, now: number): Promise<void> {
-  if (env.MANAGER_PHONE) await send(env, store, phone(env.MANAGER_PHONE), { text }, now);
+  if (env.MANAGER_PHONE && !sandbox(env)) await send(env, store, phone(env.MANAGER_PHONE), { text }, now);
 }
 
 export function orderText(o: SavedOrder, now: number): string {

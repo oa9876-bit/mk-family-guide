@@ -7,7 +7,7 @@ import { verify } from "../src/ai.ts";
 import type { Env } from "../src/env.ts";
 import app from "../src/index.ts";
 import { SCHEMA, Store } from "../src/store.ts";
-import { phone, toWhatsApp } from "../src/whatsapp.ts";
+import { phone, sandboxPath, toWhatsApp } from "../src/whatsapp.ts";
 import { fakeD1 } from "./d1.ts";
 
 const GUEST = "77010000001"; const BOSS = "77020000002";
@@ -152,4 +152,27 @@ test("длинный ответ с кнопками делится, номер �
 test("ответ ИИ проверяется: выдуманное отбрасываем", () => {
   const v = verify({ intent: "order", cuisine: "asian", people: 7, budget: 9999, dish: "лобстер", restaurant: "Friday", spicy: false }, "хочу что-то восточное на 3000");
   assert.deepEqual(v, { intent: "order", req: { cuisine: "asian" }, dish: undefined });
+});
+
+test("песочница 360dialog: подключается сама, отвечает гостю, менеджеру не пишет", async () => {
+  env.D360_API_KEY = "sandbox-key"; env.WHATSAPP_TOKEN = undefined; env.PHONE_NUMBER_ID = undefined;
+  const calls: { url: string; key: string | null; body: any }[] = [];
+  globalThis.fetch = (async (u: string, o: RequestInit) => { calls.push({ url: String(u), key: new Headers(o.headers).get("d360-api-key"), body: JSON.parse(String(o.body)) }); return new Response("{}", { status: 201 }); }) as typeof fetch;
+  const path = (await sandboxPath(env))!;
+  for (let i = 0; i < 2; i++) assert.equal(((await (await call("/api/health")).json()) as any)["песочница 360dialog"], "подключена");
+  assert.deepEqual([...calls], [{ url: "https://waba-sandbox.360dialog.io/v1/configs/webhook", key: "sandbox-key", body: { url: "https://bot.test" + path } }]);
+  calls.length = 0;
+  const post = async (to: string, who: object, text: string) => {
+    const message = { id: "wamid.s" + ++n, ...who, timestamp: String(Math.floor(Date.now() / 1000)), type: "text", text: { body: text } };
+    const r = await call(to, { method: "POST", body: JSON.stringify({ entry: [{ changes: [{ field: "messages", value: { messages: [message] } }] }] }) });
+    await Promise.all(waits.splice(0)); return r.status;
+  };
+  assert.equal(await post("/webhook/" + "0".repeat(40), { from: "77010000021" }, "плов"), 403);
+  assert.equal(await post("/webhook", { from: "77010000021" }, "плов"), 403);
+  assert.equal(calls.length, 0);
+  for (const x of ["плов на одного", "да", "нет", "самовывоз", "завтра в 15:00", "каспи", "да"]) assert.equal(await post(path, { from: "77010000021" }, x), 200);
+  assert.equal(calls.length, 7); assert.ok(calls.every((c) => c.body.to === "77010000021" && c.url.endsWith("/v1/messages") && c.key === "sandbox-key"));
+  await post(path, { from_user_id: "KZ.12345" }, "плов");
+  assert.equal(calls.at(-1)!.body.recipient, "KZ.12345"); assert.equal(calls.at(-1)!.body.to, undefined);
+  env.D360_API_KEY = undefined; assert.equal(await post(path, { from: "77010000021" }, "плов"), 403);
 });
