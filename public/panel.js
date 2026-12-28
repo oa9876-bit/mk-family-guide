@@ -83,6 +83,7 @@ async function refresh() {
     const calls = d.calls.filter((x) => x.open);
     if (![...$("calls").querySelectorAll("textarea")].some((x) => x.value || x === document.activeElement)) $("calls").replaceChildren(...calls.map(callCard));
     $("callsBox").hidden = !calls.length;
+    $("hook").value = d.webhook ?? ""; $("hookBox").hidden = !d.webhook;
     $("orders").replaceChildren(...(d.orders.length ? d.orders.map((o) => orderCard(o)) : [el("p", "empty", "Заказов ещё нет. Оформите пробный в чате, и он появится здесь.")]));
   } catch (e) {
     if (e.status === 401) { key = ""; sessionStorage.removeItem("mk-panel"); lock(true); }

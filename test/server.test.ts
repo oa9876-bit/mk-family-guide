@@ -7,7 +7,8 @@ import { verify } from "../src/ai.ts";
 import type { Env } from "../src/env.ts";
 import app from "../src/index.ts";
 import { SCHEMA, Store } from "../src/store.ts";
-import { phone, sandboxPath, toWhatsApp } from "../src/whatsapp.ts";
+import { phone, sandboxKey, sandboxPath, toWhatsApp } from "../src/whatsapp.ts";
+import { fromVonage } from "../src/vonage.ts";
 import { fakeD1 } from "./d1.ts";
 
 const GUEST = "77010000001"; const BOSS = "77020000002";
@@ -160,7 +161,7 @@ test("песочница 360dialog: подключается сама, отве�
   globalThis.fetch = (async (u: string, o: RequestInit) => { calls.push({ url: String(u), key: new Headers(o.headers).get("d360-api-key"), body: JSON.parse(String(o.body)) }); return new Response("{}", { status: 201 }); }) as typeof fetch;
   const path = (await sandboxPath(env))!;
   for (let i = 0; i < 2; i++) assert.equal(((await (await call("/api/health")).json()) as any)["песочница 360dialog"], "подключена");
-  assert.deepEqual([...calls], [{ url: "https://waba-sandbox.360dialog.io/v1/configs/webhook", key: "sandbox-key", body: { url: "https://bot.test" + path } }]);
+  assert.deepEqual(calls[0], { url: "https://waba-sandbox.360dialog.io/v1/configs/webhook", key: "sandbox-key", body: { url: "https://bot.test" + path } });
   calls.length = 0;
   const post = async (to: string, who: object, text: string) => {
     const message = { id: "wamid.s" + ++n, ...who, timestamp: String(Math.floor(Date.now() / 1000)), type: "text", text: { body: text } };
@@ -174,5 +175,36 @@ test("песочница 360dialog: подключается сама, отве�
   assert.equal(calls.length, 7); assert.ok(calls.every((c) => c.body.to === "77010000021" && c.url.endsWith("/v1/messages") && c.key === "sandbox-key"));
   await post(path, { from_user_id: "KZ.12345" }, "плов");
   assert.equal(calls.at(-1)!.body.recipient, "KZ.12345"); assert.equal(calls.at(-1)!.body.to, undefined);
+  const old = await call(path, { method: "POST", body: JSON.stringify({ messages: [{ id: "wamid.old", from: "77010000022", timestamp: String(Math.floor(Date.now() / 1000)), type: "text", text: { body: "плов" } }] }) });
+  await Promise.all(waits.splice(0)); assert.equal(old.status, 200); assert.equal(calls.at(-1)!.body.to, "77010000022");
+  const before = calls.length; const health = (await (await call("/api/health")).json()) as any;
+  assert.equal(calls.length, before); assert.ok(health.WhatsApp["сообщений гостей"] >= 9);
   env.D360_API_KEY = undefined; assert.equal(await post(path, { from: "77010000021" }, "плов"), 403);
+});
+
+test("ключ песочницы достаётся из кавычек и целого сообщения", () => {
+  const key = (v: string) => sandboxKey({ D360_API_KEY: v } as Env);
+  for (const v of ["AbC123xyz_sandbox", ' "AbC123xyz_sandbox". ', 'Your new api-key is: "AbC123xyz_sandbox". Your business-scoped user id is: "KZ.123456789012".']) assert.equal(key(v), "AbC123xyz_sandbox");
+  assert.equal(key(""), "");
+});
+
+test("песочница Vonage: секретный адрес виден только в панели, заказ проходит, кнопки работают", async () => {
+  Object.assign(env, { VONAGE_API_KEY: "vk", VONAGE_API_SECRET: "vs", D360_API_KEY: "old-key-12345" });
+  const calls: { url: string; auth: string | null; body: any }[] = [];
+  globalThis.fetch = (async (u: string, o: RequestInit) => { calls.push({ url: String(u), auth: new Headers(o.headers).get("authorization"), body: JSON.parse(String(o.body)) }); return new Response("{}", { status: 202 }); }) as typeof fetch;
+  assert.doesNotMatch(await (await call("/api/health")).text(), /webhook/); assert.equal(calls.length, 0);
+  assert.equal((await panel()).data.webhook, undefined);
+  const path = new URL((await panel(undefined, "panel-key-1")).data.webhook).pathname;
+  const post = async (to: string, body: object) => {
+    const r = await call(to, { method: "POST", body: JSON.stringify({ to: "14157386102", from: "77010000031", channel: "whatsapp", message_uuid: randomUUID(), timestamp: new Date().toISOString(), ...body }) });
+    await Promise.all(waits.splice(0)); return r.status;
+  };
+  assert.equal(await post("/webhook/" + "0".repeat(40), { message_type: "text", text: "плов" }), 403);
+  for (const text of ["плов на одного", "да", "нет", "самовывоз", "завтра в 15:00", "каспи"]) assert.equal(await post(path, { message_type: "text", text }), 200);
+  await post(path, { message_type: "reply", reply: { id: "confirm", title: "Подтвердить" } });
+  await post(path, { status: "delivered" });
+  assert.equal(calls.length, 7); assert.match(JSON.stringify(calls.at(-1)!.body), /Заказ №|заказ/i);
+  assert.ok(calls.every((c) => c.url === "https://messages-sandbox.nexmo.com/v1/messages" && c.auth === "Basic " + btoa("vk:vs") && c.body.from === "14157386102" && c.body.to === "77010000031"));
+  const custom = calls.find((c) => c.body.message_type === "custom")!.body.custom; assert.equal(custom.type, "interactive"); assert.ok(custom.interactive.action);
+  assert.equal(fromVonage({ message_uuid: "x", from: { type: "whatsapp", number: "77010000031" }, message: { content: { type: "text", text: "плов" } } })[0].text, "плов");
 });

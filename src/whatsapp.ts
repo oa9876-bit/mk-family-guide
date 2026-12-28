@@ -3,6 +3,7 @@ import { CONFIG } from "./config.ts";
 import type { Env } from "./env.ts";
 import type { Store } from "./store.ts";
 import type { Reply } from "./types.ts";
+import { toVonage, vonage, vonageAuth, VONAGE_URL } from "./vonage.ts";
 
 export interface Incoming { id: string; from: string; at: number; text: string; button?: string; media?: boolean }
 
@@ -24,27 +25,31 @@ export async function validSignature(raw: ArrayBuffer, header: string | null, se
 
 // ── Запасной путь: песочница 360dialog. Формат сообщений тот же, что у Meta, отличаются адрес и ключ. ──
 const D360 = "https://waba-sandbox.360dialog.io/v1";
-export const sandbox = (env: Env) => !!env.D360_API_KEY?.trim();
+/** Ключ приходит внутри фразы «Your new api-key is: "…"», поэтому достаём его, даже если вставлено всё сообщение или кавычки. */
+export const sandboxKey = (env: Env) => env.D360_API_KEY?.match(/[\w+/=-]{10,}/)?.[0] ?? env.D360_API_KEY?.trim() ?? "";
+/** Работаем через песочницу (Vonage или 360dialog), а не через номер Meta. */
+export const sandbox = (env: Env) => vonage(env) || !!sandboxKey(env);
 
-/** Песочница не подписывает сообщения, поэтому адрес webhook содержит секретный хвост. Он получается из ключа. */
+/** Подпись песочниц не проверяем, вместо неё адрес webhook содержит секретный хвост. Он получается из ключа. */
 export async function sandboxPath(env: Env): Promise<string | undefined> {
   if (!sandbox(env)) return undefined;
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mk-webhook:" + env.D360_API_KEY!.trim()));
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mk-webhook:" + (vonage(env) ? "vonage:" + env.VONAGE_API_SECRET!.trim() : sandboxKey(env))));
   return "/webhook/" + [...new Uint8Array(d).slice(0, 20)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
 /** Один раз сообщает песочнице адрес бота. Возвращает понятный статус для /api/health. */
 export async function connectSandbox(env: Env, store: Store, origin: string, now: number): Promise<string> {
   const path = await sandboxPath(env);
-  if (!path) return "не используется";
+  if (!path || vonage(env)) return "не используется";
   const done = "sandbox:" + path.slice(-12);
-  if (await store.get(done)) return "подключена";
+  // Пока ни одного сообщения не пришло, сообщаем адрес заново: вдруг песочница его не запомнила.
+  if ((await store.get(done)) && (await store.get("wa-in"))) return "подключена";
   if (!(await store.allowed("sandbox", 3, now))) return "подождите минуту и обновите страницу";
   const res = await fetch(D360 + "/configs/webhook", {
-    method: "POST", headers: { "D360-API-KEY": env.D360_API_KEY!.trim(), "content-type": "application/json" },
+    method: "POST", headers: { "D360-API-KEY": sandboxKey(env), "content-type": "application/json" },
     body: JSON.stringify({ url: origin + path }), signal: AbortSignal.timeout(8000),
   }).catch(() => undefined);
-  if (!res?.ok) return res?.status === 401 ? "ключ D360_API_KEY не подошёл" : `не подключилась, код ${res?.status ?? "нет связи"}`;
+  if (!res?.ok) return res?.status === 401 ? `ключ D360_API_KEY не подошёл, в нём ${sandboxKey(env).length} знаков` : `не подключилась, код ${res?.status ?? "нет связи"}`;
   await store.set(done, 1);
   return "подключена";
 }
@@ -62,7 +67,9 @@ const USER_ID = /^[A-Z]{2}\.[\w.]{1,128}$/;
 /** Достаёт сообщения гостей. Статусы доставки, реакции и чужие номера пропускает. */
 export function parseIncoming(body: unknown, phoneNumberId: string | undefined): Incoming[] {
   const out: Incoming[] = [];
-  for (const entry of (body as any)?.entry ?? []) {
+  // Обычно сообщения лежат в entry → changes, а в старом формате 360dialog прямо в корне.
+  const entries = (body as any)?.entry ?? (Array.isArray((body as any)?.messages) ? [{ changes: [{ field: "messages", value: body }] }] : []);
+  for (const entry of entries) {
     for (const change of entry?.changes ?? []) {
       const v = change?.value;
       if (change?.field !== "messages" || !Array.isArray(v?.messages)) continue;
@@ -112,12 +119,13 @@ export function toWhatsApp(to: string, r: Reply): Record<string, unknown>[] {
 }
 
 async function post(env: Env, payload: Record<string, unknown>): Promise<{ ok: boolean; code: number }> {
-  const [url, auth]: [string, Record<string, string>] = sandbox(env)
-    ? [D360 + "/messages", { "D360-API-KEY": env.D360_API_KEY!.trim() }]
+  const viaVonage = vonage(env);
+  const [url, auth]: [string, Record<string, string>] = viaVonage ? [VONAGE_URL, { authorization: vonageAuth(env) }] : sandbox(env)
+    ? [D360 + "/messages", { "D360-API-KEY": sandboxKey(env) }]
     : [`https://graph.facebook.com/${CONFIG.graphVersion}/${env.PHONE_NUMBER_ID}/messages`, { authorization: `Bearer ${env.WHATSAPP_TOKEN}` }];
   const res = await fetch(url, {
     method: "POST", headers: { ...auth, "content-type": "application/json" },
-    body: JSON.stringify(payload), signal: AbortSignal.timeout(8000),
+    body: JSON.stringify(viaVonage ? toVonage(payload, env) : payload), signal: AbortSignal.timeout(8000),
   });
   if (res.ok) return { ok: true, code: 0 };
   const code = ((await res.json().catch(() => ({}))) as { error?: { code?: number } }).error?.code ?? res.status;
@@ -127,13 +135,14 @@ async function post(env: Env, payload: Record<string, unknown>): Promise<{ ok: b
 /** Отправляет ответ и считает сообщения за месяц. Возвращает false, если Meta не приняла. */
 export async function send(env: Env, store: Store, to: string, r: Reply, now: number): Promise<boolean> {
   if (!sandbox(env) && (!env.WHATSAPP_TOKEN || !env.PHONE_NUMBER_ID)) { console.warn("WhatsApp не настроен: нет токена или номера"); return false; }
-  for (const payload of toWhatsApp(to, r)) {
+  for (const [i, payload] of toWhatsApp(to, r).entries()) {
+    if (i && vonage(env)) await new Promise((ok) => setTimeout(ok, 1100));      // Vonage: не чаще одного сообщения в секунду
     let res = await post(env, payload).catch(() => ({ ok: false, code: -1 }));
     // У тестового номера казахстанские получатели иногда записаны в формате 787… вместо 77…
     if (res.code === 131030 && /^77\d{9}$/.test(to)) res = await post(env, { ...payload, to: "78" + to.slice(1) }).catch(() => res);
     // Временный сбой Meta: одна повторная попытка.
     if (!res.ok && [-1, 1, 2, 500, 502, 503, 130429, 131000, 131016, 131056].includes(res.code)) { await new Promise((ok) => setTimeout(ok, 1500)); res = await post(env, payload).catch(() => res); }
-    if (!res.ok) { console.error("WhatsApp отклонил сообщение, код", res.code); return false; }      // без номера и текста
+    if (!res.ok) { console.error("WhatsApp отклонил сообщение, код", res.code); await store.set("wa-fail", res.code); return false; }      // без номера и текста
     const n = await store.count(store.monthKey(now));
     if (n === CONFIG.limits.whatsappMonthlyWarn && !sandbox(env) && env.MANAGER_PHONE && to !== phone(env.MANAGER_PHONE)) {
       await send(env, store, phone(env.MANAGER_PHONE), { text: `Внимание: за месяц отправлено ${n} сообщений WhatsApp. Бесплатно ${CONFIG.limits.whatsappMonthlyFree}, дальше Meta берёт плату.` }, now);
