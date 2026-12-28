@@ -248,7 +248,7 @@ test("уточнение гостя не теряется: ни правилам
     for (const ai of [undefined, lazy]) assert.match(await guest(undefined, ai).say(ask), /не нашёл/, ask);
   }
   const g = guest(); await g.say("плов");
-  assert.match(await g.say("Там мясо от акулы?"), /^Нет, .*акул/);
+  assert.match(await g.say("Там мясо от акулы?"), /этого нет: .*акул/);
   assert.match(await g.say("Хочу мясо"), /сколько человек|Советую/i);
 });
 
@@ -287,4 +287,22 @@ test("ни одно названное блюдо не пропадает мол
   assert.match(await guest().say("3 плова и 2 чая"), /не нашёл: «чая»/);
   assert.match(await guest().say("хочу роллы"), /Wok Point/);
   assert.doesNotMatch(await guest().say("ет жемеймін, не ұсынасыз?"), /таппадым/);
+});
+
+test("вопрос о составе отвечает описанием и не меняет набор", async () => {
+  for (const q of ["можете написать из чего делают донер", "что в донере", "донер неден жасалады", "из чего готовят плов", "расскажи про лагман", "сколько калорий в плове", "чем отличается дурум от донера"]) {
+    const g = guest(); await g.say("донер бокс 6 штук");
+    const before = JSON.stringify(g.s.cart);
+    assert.match(await g.say(q), /описание с сайта|сайттағы сипаттама/, q);
+    assert.equal(JSON.stringify(g.s.cart), before, q);
+  }
+});
+
+test("«есть ли в плове мясо» сверяем с базой, а заказ и вопрос о ресторане не путаем с составом", async () => {
+  assert.match(await guest().say("есть ли в плове мясо"), /^Да, в описании «Плов[^»]*» это есть: мясо/);
+  assert.match(await guest().say("в плове есть орехи?"), /этого нет: орехи[^]*не полный состав/);
+  assert.match(await guest().say("есть в Sarqyt бешбармак?"), /Бешбармак из мясного ассорти, 7 990/);
+  assert.match(await guest().say("приготовьте 3 лагмана"), /Лагман по-узбекски ×3/);
+  const g = guest(); await g.say("донер бокс 6 штук");
+  assert.match(await g.say("расскажи про Sarqyt"), /^Sarqyt \(национальная казахская/);
 });

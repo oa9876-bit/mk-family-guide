@@ -50,7 +50,8 @@ const VOCAB = new Set(INDEX.flatMap((x) => [...x.name, ...x.cat]).filter((w) => 
 const VOCAB_LIST = [...VOCAB];
 
 const nameHit = (list: string[], q: string) =>
-  list.some((w) => same(w, q) || (q.length >= 5 && w.length > q.length && (w.endsWith(q) || w.endsWith(q.slice(0, -1)))));
+  list.some((w) => (same(w, q) && !(q === "комбо" && w !== q))      // «комбе ет» это не комбо
+     || (q.length >= 5 && w.length > q.length && (w.endsWith(q) || w.endsWith(q.slice(0, -1)))));
 
 function oneTypo(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 1) return false;
@@ -63,6 +64,9 @@ function oneTypo(a: string, b: string): boolean {
   return miss + (a.length - i) + (b.length - j) <= 1;
 }
 
+/** Самые частые блюда: здесь опечатку исправляем и в коротком слове («плв», «дрнер»). */
+const COMMON = ["плов", "донер", "дурум", "лагман", "манты", "пицца", "бургер", "борщ", "самса", "шашлык", "рамен", "бешбармак"];
+
 /** Приводит слово гостя к слову меню; исправляет одну опечатку. */
 export function canon(w: string): string {
   if (ALIAS[w]) return ALIAS[w];
@@ -70,6 +74,7 @@ export function canon(w: string): string {
     const fix = VOCAB_LIST.find((v) => v.length >= 6 && v.slice(0, 2) === w.slice(0, 2) && (oneTypo(v, w) || oneTypo(v.slice(0, -1), w.slice(0, -1))));
     if (fix) return fix;
   }
+  if (w.length >= 3 && w.length <= 6 && !VOCAB.has(w) && !VOCAB_LIST.some((v) => same(v, w))) return COMMON.find((v) => v[0] === w[0] && oneTypo(v, w)) ?? w;
   return w;
 }
 
@@ -103,6 +108,9 @@ export function search(query: string[], place?: string): Found[] {
   }
   return out.sort((a, b) => b.score - a.score || a.m.p - b.m.p);
 }
+
+/** Все слова запроса стоят в самом названии: «пицца с курицей и грибами» это одно блюдо. */
+export const named = (m: MenuItem, query: string[]) => { const n = words(m.n); return query.map(canon).every((q) => nameHit(n, q)); };
 
 /** Блюдо отвечает на все слова запроса, а не на одно из них: «стейк рибай» это не любой стейк. */
 export function covers(m: MenuItem, query: string[]): boolean {
@@ -145,4 +153,25 @@ export function allowed(m: MenuItem, exclude: string[], spicy?: boolean): boolea
   if (exclude.length && !m.d) return false;
   if (exclude.length && m.x) return false;
   return !exclude.some((e) => contains(m, e));
+}
+
+/** Известные блюда, которых нет в меню: на что они похожи. Замена всегда берётся из базы. */
+const SIMILAR: [RegExp, { kind?: MenuItem["k"]; dish?: string; type?: string }][] = [
+  [/тирамису|морожен|пломбир|эклер|макарун|маффин|пончик|донат|конфет|желе|мусс|сорбет|штрудел/, { kind: "dessert" }],
+  [/вареник|хинкал|дим ?сам|гедза|равиол/, { dish: "манты" }],
+  [/окрошк|солянк|рассольник|харчо|гаспачо|(^|[^а-я])(щи|уха)(?![а-я])/, { kind: "soup" }],
+  [/паэл|ризот|пилав/, { dish: "плов" }],
+  [/устриц|лобстер|омар|мидии|кальмар|осьминог|краб/, { type: "seafood" }],
+  [/фуагра|утк[аиу]|индейк|гус[ья]|перепел/, { type: "chicken" }],
+  [/хот ?дог|сосиск|корн ?дог/, { dish: "бургер" }],
+  [/буррито|тако(с|)(?![а-я])|фахитас|гирос|энчилад/, { dish: "дурум" }],
+  [/пепси|квас|энергетик|смузи|молочн[а-я]* коктейл|газировк|тархун/, { kind: "drink" }],
+  [/котлет|отбивн|гуляш|жарко[ея]/, { type: "beef" }],
+];
+export function similarItems(phrase: string): MenuItem[] {
+  const hit = SIMILAR.find(([re]) => re.test(phrase))?.[1];
+  if (!hit) return [];
+  if (hit.dish) return search([hit.dish]).filter((x) => x.score >= 3).map((x) => x.m);
+  if (hit.kind) return MENU.filter((m) => m.k === hit.kind);
+  return MENU.filter((m) => m.k === "main" && (hit.type === "seafood" ? contains(m, "seafood") : m.t.includes(hit.type!)));
 }

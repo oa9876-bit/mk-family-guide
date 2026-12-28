@@ -64,6 +64,7 @@ export interface Session {
   cart: Line[];
   restaurant?: string;
   shown: string[];          // что уже предлагали
+  listed?: string[];        // последний показанный список: «второй» выбирает из него
   upsell?: { id: string; done: boolean };
   order: Order;
   wantTime?: number;        // время, которое гость назвал до оформления

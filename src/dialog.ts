@@ -1,10 +1,11 @@
 // Мозг бота: решает, что ответить на каждое сообщение. Один и тот же код для WhatsApp и веб-чата.
 import type { AiResult } from "./ai.ts";
 import { CONFIG, CUISINES, PLACE_ABOUT, PLACE_ALIASES } from "./config.ts";
-import { allowed, canon, contains, covers, headWord, item, MENU, money, REPLACED, RESTAURANTS, search, title, total, inMenuWords } from "./menu.ts";
-import { cleanAddress, findPlace, fold, FOREIGN, has, isGeneric, isStop, kindOf, parse, same, words, type Parsed } from "./nlu.ts";
+import { allowed, canon, contains, covers, headWord, item, MENU, money, REPLACED, RESTAURANTS, search, title, total, inMenuWords, named, similarItems } from "./menu.ts";
+import { cleanAddress, findPlace, fold, FOREIGN, has, ingredient, isGeneric, isStop, kindOf, parse, same, words, type Parsed } from "./nlu.ts";
 import { cheapest, compose, pickUpsell, rankPlaces, smallThing } from "./picker.ts";
 import { known, t } from "./texts.ts";
+import { faq, gibberish, type Faq } from "./faq.ts";
 import { earliest, fits, hoursText, nearest, openNow, when, type Mode } from "./time.ts";
 import type { Button, Lang, Line, MenuItem, Order, Reply, Request, SavedOrder, Session } from "./types.ts";
 
@@ -150,11 +151,13 @@ async function onText(s: Session, p: Parsed, ctx: Ctx, first: boolean): Promise<
   }
   if (p.move && !s.cart.length) { const o = await ctx.activeOrder(); if (o) { s.moving = o.id; return p.time ? doMove(s, ctx, p.time) : startMove(s, ctx); } }
   if (I.has("cancel")) return cancel(s, ctx);
-  if (I.has("myorder")) return myOrder(s, ctx);
+  if (I.has("myorder") || (I.has("edit") && !s.cart.length && !p.content.length && /заказ|тапсырыс/.test(p.f))) return myOrder(s, ctx);
   if (I.has("repeat")) return repeat(s, ctx);
 
   // Справочные вопросы. Заказ при этом не теряется.
   const noFood = p.content.length === 0 && !p.req.cuisine && !p.req.people && !p.req.budget;
+  const info = waitingAddress && !/\?/.test(p.text) ? undefined : faq(p.f);
+  if (info) { const r = await faqReply(s, p, info, ctx, first); if (r) return r; }
   if (I.has("delivery_info")) return [withStage(s, deliveryInfo(s))];
   if (I.has("pay_info") && s.wait !== "pay") return [withStage(s, t(L, "pays"))];
   if (I.has("halal") && noHalalFood(p)) return [withStage(s, t(L, "halal"))];
@@ -162,6 +165,7 @@ async function onText(s: Session, p: Parsed, ctx: Ctx, first: boolean): Promise<
   if (I.has("robot") && noFood) return [withStage(s, t(L, "robot"))];
   if (/\?/.test(p.text) && p.type === "delivery" && s.cart.length && p.content.length === 0 && !p.address && !p.zone) return [withStage(s, deliveryInfo(s))];
   if (I.has("hours") && !waitingAddress && (p.req.restaurant || !p.content.some((w) => inMenuWords(w)))) return [withStage(s, hoursInfo(s, p.req.restaurant))];
+  if (!s.cart.length && noFood && p.req.restaurant && !p.req.kind && !p.req.protein && !p.req.mood && !hasSlots(p) && /(^|[^а-я])(что|какие|какое|покажи|не бар|кандай)(?![а-я])/.test(p.f)) return [placeMenu(s, p.req.restaurant)];
   if (I.has("menu") && noFood && p.req.restaurant && !s.cart.length) return [placeMenu(s, p.req.restaurant)];
   if ((I.has("lowest") || (I.has("cheaper") && !s.cart.length)) && p.content.length === 0) {
     s.req = { ...s.req, ...p.req, exclude: [...s.req.exclude, ...(p.req.exclude ?? [])] }; delete s.req.budget;
@@ -171,12 +175,42 @@ async function onText(s: Session, p: Parsed, ctx: Ctx, first: boolean): Promise<
   // «Там мясо акулы?», «это с грибами?»: отвечаем по описанию предложенных блюд.
   if (s.cart.length && /\?/.test(p.text) && /^(а )?(там|это|тут|внутри|в (нем|ней|них|этом)|онда|бул)(?![а-я])/.test(p.f) && p.phrase.length) {
     const items = s.cart.map((l) => item(l.id));
-    const hit = items.find((m) => p.phrase.every((w) => covers(m, [w])));
+    const hit = items.find((m) => hasInside(m, p.phrase));
     const what = original(p.text, p.phrase);
     const m = hit ?? items[0];
     return [withStage(s, join(t(L, hit ? "inside" : "notInside", { item: title(m), what }), m.d && `${m.d.slice(0, 250)}`))];
   }
-  if (p.describe) { const r = describe(s, p); if (r) return [r]; }
+  const nth = s.listed && !p.req.people && !p.req.budget ? ORDINAL.find(([re]) => re.test(p.f)) : undefined;
+  if (nth) {
+    const id = s.listed!.at(nth[1]);
+    if (id) {
+      const req = s.req; reset(s);
+      s.req = { exclude: req.exclude, spicy: req.spicy, allergy: req.allergy, dish: words(item(id).n).slice(0, 1) };
+      s.restaurant = item(id).r; s.cart = [{ id, qty: p.qty ?? 1 }]; s.shown.push(id); s.stage = "offer";
+      return [offer(s, ctx)];
+    }
+  }
+  // «Плов или лагман?»: выбирает гость, мы показываем оба с ценами.
+  const sides = p.text.split(/\s(?:или|либо|әлде|алде|немесе)\s/i).map((x) => parse(x, 0).content);
+  if (sides.length > 1 && !p.req.budget && sides.every((x) => (search(x)[0]?.score ?? 0) >= 3)) {
+    const usual = (x: string[], place?: string) => { const f = search(x, place).filter((h) => h.m.s === 1); return f.filter((h) => h.score >= f[0].score - 0.7).sort((a, b) => a.m.p - b.m.p)[0]?.m; };
+    const two = sides.slice(0, 4).map((x) => usual(x, s.restaurant) ?? usual(x) ?? search(x)[0].m);
+    if (!s.cart.length) { s.stage = "ask"; s.asked.push("what"); if (p.req.people) s.req.people = p.req.people; }
+    s.listed = two.map((m) => m.id);
+    return [{ text: t(L, "either", { list: two.map((m) => `• ${title(m)}, ${money(m.p)} (${m.r})`).join("\n") }), buttons: btn(s, "menu", "manager") }];
+  }
+  const hot = spicyReply(s, p);
+  if (hot) return [hot];
+  const listed = kindList(s, p);
+  if (listed) return [listed];
+  const asked = insideQuestion(p);
+  if (asked) { const r = describe(s, p, asked.dish, asked.what); if (r) return [r]; }
+  if (p.describe && placesIn(p).length > 1) return [withStage(s, placesIn(p).map((x) => t(L, "suggestPlaceAsked", { place: x, about: about(s, x) })).join("\n"))];
+  if (p.describe && p.req.restaurant && !p.content.length) {
+    const place = p.req.restaurant;
+    return s.cart.length ? [withStage(s, join(t(L, "suggestPlaceAsked", { place, about: about(s, place) }), hoursInfo(s, place)))] : [placeMenu(s, place)];
+  }
+  if (p.describe) { const r = describe(s, p, p.content, []); if (r) return [r]; }
 
   if (p.price && s.cart.length && !p.content.some((w) => inMenuWords(w))) return s.stage === "offer" ? [withStage(s, "")] : resumeStage(s, ctx);
 
@@ -212,6 +246,24 @@ async function onCartText(s: Session, p: Parsed, ctx: Ctx, waitingAddress: boole
   // На вопрос о зоне отвечают сразу адресом: «Нур-Сити, дом 5».
   if (s.stage === "details" && s.wait === "zone" && p.zone === "suburb" && !p.address && !p.time && /\d/.test(p.text)) p.address = cleanAddress(p.text);
 
+  // «Не хочу донер»: предлагаем другое, а не то же самое ещё раз.
+  if (s.stage === "offer" && /(^|[^а-я])(не хочу|не надо|не буду|не люблю|калама[йи]мын)(?![а-я])/.test(p.f) && p.content.length && search(p.content).some((x) => s.cart.some((l) => l.id === x.m.id))) {
+    s.shown.push(...search(p.content).map((x) => x.m.id)); delete s.req.dish;
+    return another(s, ctx);
+  }
+  if (/(больше ничего|ничего больше|(^|[^а-я])это все(?![а-я])|^все$|^все спасибо|осы жетеди|болды осы|баска ештене)/.test(p.f) && !p.content.some((w) => inMenuWords(w))) {
+    if (s.stage === "offer") return accept(s, ctx);
+    if (s.stage === "upsell") return upsellAnswer(s, false, ctx);
+    return resumeStage(s, ctx);
+  }
+  // «Поменяй адрес», «другое время», «оплату поменять»: спрашиваем заново именно это.
+  if ((s.stage === "confirm" || s.stage === "details") && !hasSlots(p) && (I.has("edit") || I.has("no") || I.has("more") || p.move || I.has("remove"))) {
+    const slot = /адрес|мекенжай/.test(p.f) ? "address" : /врем|уакыт/.test(p.f) ? "time" : /оплат|толем/.test(p.f) ? "pay" : undefined;
+    if (slot && s.order[slot]) { delete s.order[slot]; if (slot === "time") { delete s.order.asap; delete s.wantTime; } return next(s, ctx); }
+  }
+  if (I.has("remove") && !p.content.length && !p.req.exclude && s.stage === "offer" && s.cart.length === 1) { reset(s); return [{ text: t(s.lang, "emptied"), buttons: btn(s, "idea", "menu") }]; }
+  // Бюджет назвали после блюда: блюдо оставляем, если оно укладывается.
+  if (s.stage === "offer" && !topic && s.req.dish && p.req.budget && !p.req.people && total(s.cart) <= p.req.budget) { s.req.budget = p.req.budget; absorb(s, p); return [offer(s, ctx)]; }
   if (I.has("remove") || (I.has("add") && p.content.length) || (p.content.length && /^(и|еще|плюс|тагы)\s/.test(p.f))) {
     const r = await editCart(s, p, ctx);
     if (r) return r;
@@ -268,7 +320,7 @@ async function onCartText(s: Session, p: Parsed, ctx: Ctx, waitingAddress: boole
     return [offer(s, ctx)];
   }
   if (I.has("cheaper")) return cheaper(s, p, ctx);
-  if (I.has("more") && !topic) return another(s, ctx);
+  if (I.has("more") && !topic) return another(s, ctx, /(друг[а-я]+ (ресторан|мест|кафе|заведен)|баска (мейрамхана|асхана|жер))/.test(p.f) ? s.restaurant : undefined);
 
   // «А без острого?», «без лука»: проверяем то, что уже предложили.
   if (!topic && !p.req.people && !p.req.budget && (p.req.spicy === false || p.req.exclude)) return tighten(s, p, ctx);
@@ -308,7 +360,8 @@ async function onOrderText(s: Session, p: Parsed, ctx: Ctx): Promise<Reply[]> {
     if (p.number >= 300) p.req.budget = p.number; else if (p.number >= 1) p.req.people = Math.min(p.number, CONFIG.limits.maxPeople);
   }
 
-  let dish = dishWords(p);
+  let dish = dishWords(p).filter((w) => !gibberish(w));
+  if (!dish.length && p.content.some(gibberish) && !hasReq(p.req)) return [s.cart.length ? withStage(s, t(s.lang, "unclear", { dish: original(p.text, p.content) })) : fallback(s)];
   const unknown = dish.filter((w) => !inMenuWords(w));
   const empty = !hasReq(p.req) && !hasSlots(p) && dish.length === 0 && !p.intents.has("checkout");
 
@@ -337,7 +390,13 @@ async function onOrderText(s: Session, p: Parsed, ctx: Ctx): Promise<Reply[]> {
   if (foreign) dish = dish.filter((w) => !FOREIGN.some((x) => x.split(" ").includes(w)) && inMenuWords(w));
 
   if (!hasReq(p.req) && dish.length === 0 && !foreign) {
-    if (offtopic || (!p.want && !hasSlots(p) && !p.intents.has("yes") && !p.intents.has("checkout") && s.stage !== "ask")) return [fallback(s)];
+    if (offtopic || (!p.want && !hasSlots(p) && !p.intents.has("yes") && !p.intents.has("checkout") && s.stage !== "ask")) {
+      if (!s.cart.length) return [fallback(s)];
+      s.misses++;
+      const r = await resumeStage(s, ctx);
+      r[0].text = join(t(s.lang, offtopic ? "onlyFood" : "unclear", { dish: p.text.trim().slice(0, 40) }), r[0].text);
+      return r;
+    }
     if (s.stage !== "ask") { absorbWant(s, p); return [askSomething(s, ctx)]; }
   }
 
@@ -562,12 +621,17 @@ function original(text: string, dish: string[]): string {
   return text.slice(a.index, b.index! + b[0].length).slice(0, 50);
 }
 
+/** Где кончается одно блюдо и начинается другое: запятая, «и», «а» или новое количество. */
+const SPLIT = /[,;+]|\s(?:и|а|плюс|және|мен|пен|бен|ал)\s|\s(?=(?:\d{1,2}|один|одну|два|две|три|четыре|пять|бір|екі|үш|төрт)\s+(?!(?:мин|час|сағат|тыс|мың|тенге|тг|чел|адам|утра|дня|вечера|ночи|взросл|дет|реб))[а-яәғқңөұүіһ]{3,})/i;
 interface Want { dish: string[]; qty?: number }
 /** «2 донера и колу» → два блюда с количеством. */
 function splitDishes(p: Parsed, dish: string[], place?: string): Want[] {
   const whole = search(dish, place).concat(search(dish));
-  if (whole.some((x) => dish.length === 1 || covers(x.m, dish))) return [{ dish, qty: firstQty(p.f, dish[0]) ?? p.qty }];
-  let parts = p.text.split(/[,;+]|\s(?:и|плюс|және|мен|пен|бен)\s/i).map((x) => parse(x, 0));
+  // «Мне плов, а жене салат»: каждое слово само по себе блюдо, значит это два блюда, а не одно составное.
+  const own = p.text.split(SPLIT).map((x) => parse(x, 0).content.filter((c) => dish.includes(c))).filter((x) => x.length);
+  const separate = own.length > 1 && own.every((x) => (search(x)[0]?.score ?? 0) >= 3);
+  if (whole.some((x) => dish.length === 1 || (own.length > 1 ? named(x.m, dish) : covers(x.m, dish))) || (!separate && whole.some((x) => covers(x.m, dish)))) return [{ dish, qty: firstQty(p.f, dish[0]) ?? p.qty }];
+  let parts = p.text.split(SPLIT).map((x) => parse(x, 0));
   // «Кофе с десертом»: «с» разделяет блюда, только если целиком такого нет, а вторая часть находится сама.
   if (parts.filter((x) => x.content.length).length < 2) {
     const alt = p.text.split(/\sс(?:о)?\s/i).map((x) => parse(x, 0));
@@ -588,7 +652,7 @@ function goesWith(dish: string[], place?: string): boolean {
 }
 function firstQty(f: string, w: string): number | undefined {
   // «Через 10 минут плов», «к 19 плов», «до 5 тысяч плов»: это время и деньги, а не порции.
-  const m = f.match(new RegExp(`(?<![0-9:.,]|(?:^|[^а-я])(?:к|в|до|через|за|сагат) )(\\d{1,2}|один|одну|два|две|три|четыре|пять|шесть|пару|бир|еки|уш|бес)\\s+(?!(?:мин|час|сагат|тыс|мын|тенге|тг|утра|дня|вечера|ночи))(?:[а-я]+\\s+)?${w}`));
+  const m = f.match(new RegExp(`(?<![0-9:.,]|(?:^|[^а-я])(?:к|в|до|через|за|сагат) )(\\d{1,2}|(?<!на )\\d{3}|один|одну|два|две|три|четыре|пять|шесть|пару|бир|еки|уш|бес)\\s+(?!(?:мин|час|сагат|тыс|мын|тенге|тг|утра|дня|вечера|ночи))(?:[а-я]+\\s+)?${w}`));
   if (!m) return undefined;
   const n: Record<string, number> = { один: 1, одну: 1, два: 2, две: 2, пару: 2, три: 3, четыре: 4, пять: 5, шесть: 6, бир: 1, еки: 2, уш: 3, бес: 5 };
   return Math.min(n[m[1]] ?? Number(m[1]), CONFIG.limits.maxQty) || 1;
@@ -648,8 +712,9 @@ async function dishReply(s: Session, p: Parsed, dish: string[], ctx: Ctx, places
     }
   }
   const over = r.budget && sum > r.budget;
+  const many = [...p.f.matchAll(/(?<![\d:.,])(\d{2,3}) ([а-я]{3,})/g)].some((m) => Number(m[1]) > CONFIG.limits.maxQty && dish.includes(m[2]));
   const text = join(
-    replaced,
+    replaced, many && t(L, "tooMany", { max: CONFIG.limits.maxQty }),
     missing.length > 0 && t(L, "missing", { place: best.pl, list: missing.map((x) => `«${x}»`).join(", ") }),
     t(L, "suggestPlaceAsked", { place: best.pl, about: about(s, best.pl) }),
     cartText(s), sumText(s),
@@ -665,6 +730,9 @@ async function dishReply(s: Session, p: Parsed, dish: string[], ctx: Ctx, places
 function bestDish(dish: string[], place: string, r: Request, qty: number): MenuItem | undefined {
   const all = search(dish, place).filter((x) => x.score >= 2);
   if (!all.length) {
+    // «Муж хочет мясо»: это не название, подойдёт любое горячее с мясом.
+    const meat = dish.length === 1 && isGeneric(dish[0]) && !kindOf(dish[0]) ? ingredient(dish[0]) : undefined;
+    if (meat) return MENU.filter((m) => m.r === place && m.k === "main" && m.s === 1 && !m.x && contains(m, meat) && allowed(m, r.exclude, r.spicy) && (!r.budget || m.p * qty <= r.budget / 2)).sort((a, b) => a.p - b.p)[0];
     const kind = dish.length === 1 ? kindOf(dish[0]) : undefined;
     return kind && MENU.filter((m) => m.r === place && m.k === kind && allowed(m, r.exclude, r.spicy) && (!r.budget || m.p * qty <= r.budget / 2)).sort((a, b) => a.p - b.p)[0];
   }
@@ -692,7 +760,8 @@ async function notFound(s: Session, p: Parsed, dish: string[], ctx: Ctx, place?:
   const phrase = original(p.text, dish);
   await ctx.event("miss", phrase, place);
   const everywhere = search(dish);
-  const head = headWord(dish.filter((w) => dish.length === 1 || !/(ый|ий|ая|яя|ое|ее|ые|ие|ую|юю|ого|его)$/.test(w)));
+  // По-казахски главное слово стоит в конце: «ананас қосылған пицца».
+  const head = headWord((L === "kk" ? [...dish].reverse() : dish).filter((w) => dish.length === 1 || !/(ый|ий|ая|яя|ое|ее|ые|ие|ую|юю|ого|его)$/.test(w)));
   const kind = head ? kindOf(head) : undefined;
   const pickFrom = (list: MenuItem[]) => {
     const ok = list.filter((m) => (kind ? m.k === kind : !!head || !["bread", "sauce", "side"].includes(m.k)) && allowed(m, r.exclude, r.spicy) && !m.x && (m.k !== "combo") && m.s <= (r.people ?? 1));
@@ -701,6 +770,7 @@ async function notFound(s: Session, p: Parsed, dish: string[], ctx: Ctx, place?:
   let alt = pickFrom(everywhere.map((x) => x.m));
   const nowhere = !everywhere.some((x) => covers(x.m, dish));
   if (!alt && head) alt = (place && pickFrom(search([head], place).map((x) => x.m))) || pickFrom(search([head]).filter((x) => x.score >= 3).map((x) => x.m));
+  if (!alt) alt = pickFrom(similarItems(fold(phrase)));
   if (!alt) {
     const drink = /(пив|вин[оау]|шампан|водк|конья|алког|коктейл|сыра)/.test(phrase.toLowerCase());
     const base: Request = { kind: drink ? "drink" : undefined, exclude: r.exclude, spicy: r.spicy, people: 1, restaurant: place, cuisine: r.cuisine, budget: r.budget && r.people === 1 ? r.budget : undefined };
@@ -718,23 +788,181 @@ async function notFound(s: Session, p: Parsed, dish: string[], ctx: Ctx, place?:
   return [{ text: join(text + " " + t(L, "instead", { item: title(alt), place: alt.r, price: money(alt.p) }), timeNote(s, ctx), dietNotes(s)), buttons: btn(s, "checkout", "more", "manager") }];
 }
 
-function describe(s: Session, p: Parsed): Reply | undefined {
-  const hits = p.content.length ? search(p.content, p.req.restaurant ?? s.restaurant).concat(search(p.content, p.req.restaurant)) : [];
-  const list = hits.length ? [hits[0].m] : p.content.some((w) => inMenuWords(w)) ? [] : s.cart.slice(0, 3).map((l) => item(l.id));
+/** Справочные вопросы. Набор гостя не меняем; если в той же фразе есть заказ, отвечает обычный разбор. */
+async function faqReply(s: Session, p: Parsed, key: Faq, ctx: Ctx, first: boolean): Promise<Reply[] | undefined> {
+  const dish = p.content.some((w) => search([w]).some((x) => x.score >= 4));
+  const order = !!(p.req.people || p.req.budget || p.req.cuisine || dish);
+  const say = (id: Parameters<typeof t>[1], ...b: string[]): Reply[] => {
+    const r = withStage(s, t(s.lang, id));
+    if (!s.cart.length && b.length) r.buttons = btn(s, ...b);
+    return [r];
+  };
+  switch (key) {
+    case "langKk": case "langRu":
+      s.lang = key === "langKk" ? "kk" : "ru";
+      if (dish || p.req.people || p.req.budget) { delete p.req.cuisine; return undefined; }
+      return say("langOk", "idea", "menu");
+    case "langs": return say("langs", "idea", "menu");
+    case "trouble": return [{ text: t(s.lang, "trouble"), buttons: btn(s, "manager", "menu") }];
+    case "rude": return [{ text: t(s.lang, "rude"), buttons: btn(s, "manager", "menu") }];
+    case "about": return say("robot", "idea", "menu");
+    case "places": return order || p.req.kids ? undefined : [menuReply(s)];
+    case "addresses":
+      if (order || p.req.mood) return undefined;
+      return [withStage(s, p.req.restaurant ? hoursInfo(s, p.req.restaurant) : t(s.lang, "addresses", { list: RESTAURANTS.map((r) => `• ${r.name}: ${r.branches.map((b) => b.address).join("; ")}`).join("\n") }))];
+    case "otherCity": return say("onlyAktobe", "idea", "menu");
+    case "deliveryTime": {
+      if (dish || p.req.people) return undefined;
+      if (!s.cart.length && await ctx.activeOrder()) return myOrder(s, ctx);
+      return [withStage(s, t(s.lang, "deliveryTime", { min: CONFIG.delivery.minMinutes, from: CONFIG.delivery.opens, to: CONFIG.delivery.closes }))];
+    }
+    case "delivery": return order || p.address || (s.cart.length && !/\?|(^|[^а-я])есть|доставляете|куда|минимал|зона|район|бар ма|сиз/.test(p.f + p.text)) ? undefined : [withStage(s, deliveryInfo(s))];
+    case "pays":
+      if (dish || p.req.people || s.wait === "pay") return undefined;
+      if (s.cart.length && p.pay) s.order.pay = p.pay;
+      return say("pays", "idea", "menu");
+    case "noInfo": case "fresh":
+      if (dish && !/свеж|жана ма/.test(p.f)) return undefined;
+      if (p.req.people || p.req.budget) {      // «Двое до 7000, и чтобы была парковка»: отвечаем на оба
+        p.content = []; p.phrase = []; delete p.req.protein; delete p.req.mood;
+        const r = await onOrderText(s, p, ctx); r[0].text = join(t(s.lang, "noInfo"), r[0].text); return r;
+      }
+      return say("noInfo", "manager", "menu");
+    case "privacy": return say("privacy", "idea", "menu");
+    case "tooBig": return [{ text: t(s.lang, "tooBig", { max: CONFIG.limits.maxPeople }), buttons: btn(s, "manager", "menu") }];
+    case "prices": return say("prices", "idea", "menu");
+    case "health": return say("health", "manager", "menu");
+    case "preorder": return order ? undefined : [withStage(s, t(s.lang, "preorder", { days: CONFIG.delivery.maxDaysAhead }))];
+    case "pickup": return order || (s.cart.length && !/\?/.test(p.text)) ? undefined : say("pickup", "idea", "menu");
+    case "wish":
+      if (dish) return undefined;
+      if (!s.cart.length) return say("noInfo", "manager", "menu");
+      addNote(s, "пожелание: " + p.text.trim().slice(0, 100));
+      return [withStage(s, t(s.lang, "wish", { what: p.text.trim().slice(0, 100) }))];
+    case "portion": {
+      const list = aboutItems(s, p);
+      if (!list.length) return p.req.people ? undefined : say("portionAsk", "menu");
+      return [withStage(s, list.map((m) => t(s.lang, m.s > 1 ? "portion" : "portionOne", { item: title(m), w: m.w || "—", n: m.s })).join("\n"))];
+    }
+    case "noAlcohol": return dish ? undefined : say("noAlcohol", "idea", "menu");
+    case "noPork": return say("noPork", "idea", "menu");
+    case "popular": case "idea": {
+      const more = order || p.req.restaurant || p.req.kind || p.req.protein || p.req.mood || p.req.kids || p.req.exclude || p.req.spicy !== undefined || p.content.some((w) => inMenuWords(w));
+      if (more || s.cart.length || s.stage === "ask" || p.describe) return undefined;
+      absorbWant(s, p);
+      const q = askSomething(s, ctx);
+      q.text = join(first && t(s.lang, "helloShort"), key === "popular" && t(s.lang, "noRating"), q.text);
+      return [q];
+    }
+    case "offtopic": {
+      if (order || p.content.some((w) => search([w]).some((x) => x.score >= 4))) return undefined;
+      return s.cart.length ? resumeStage(s, ctx).then((r) => { r[0].text = join(t(s.lang, "onlyFood"), r[0].text); return r; }) : [fallback(s)];
+    }
+  }
+}
+
+/** О каких блюдах вопрос: о названном, о предложенной добавке или обо всём наборе. */
+function aboutItems(s: Session, p: Parsed): MenuItem[] {
+  const names = p.content.filter((w) => search([w]).length);
+  if (names.length) { const f = search(names); return f.length ? [(f.find((x) => s.cart.some((l) => l.id === x.m.id)) ?? f[0]).m] : []; }
+  if (s.stage === "upsell" && s.upsell) return [item(s.upsell.id)];
+  return s.cart.slice(0, 4).map((l) => item(l.id));
+}
+
+/** «А он острый?», «лагман острый?»: отвечаем по отметкам базы. */
+function spicyReply(s: Session, p: Parsed): Reply | undefined {
+  if (p.want || p.req.people || p.req.budget || s.stage === "ask") return undefined;
+  const asks = /\?/.test(p.text) ? /(остр(ый|ая|ое|ые|о)|ащы|ашы|ашшы)/.test(p.f) : /((он|она|оно|они|это) (очень )?остр|остр[а-я]+ (ли )?(он|она|это|они)(?![а-я])|(ащы|ашы|ашшы) (ма|па))/.test(p.f);
+  if (!asks || /(без|не) остр|неостр|можно|другое/.test(p.f)) return undefined;
+  const list = aboutItems(s, p);
+  if (!list.length) return undefined;
+  return withStage(s, list.map((m) => t(s.lang, m.hot ? "isHot" : m.note ? "isNote" : "isMild", { item: title(m) })).join("\n"));
+}
+
+const ORDINAL: [RegExp, number][] = [[/(^|[^а-я])(перв(ый|ая|ое|ую)|биринши)/, 0], [/(^|[^а-я])(втор(ой|ая|ое|ую)|екинши)/, 1], [/(^|[^а-я])(трет(ий|ья|ье|ью)|ушинши)/, 2], [/(^|[^а-я])(четверт(ый|ая|ое|ую)|тортинши)/, 3], [/(^|[^а-я])(пят(ый|ая|ое|ую)|бесинши)/, 4], [/(^|[^а-я])последн(ий|яя|ее|юю)/, -1]];
+
+/** «Какие есть супы?», «десерты бар ма?»: показываем примеры с ценами, а не сразу спрашиваем про людей. */
+function kindList(s: Session, p: Parsed): Reply | undefined {
+  if (p.req.people || p.req.budget || p.req.cuisine || p.describe || p.price || hasSlots(p)) return undefined;
+  if (!/(^|[^а-я])(какие|какой|какая|какое|что|есть|список|виды|перечисли|покажи|кандай|не бар|бар ма|бар)(?![а-я])|сам[а-я]+ дорог|ен кымбат|чем запи/.test(p.f)) return undefined;
+  if (/(чем запить|чем запивать|что попить) ?/.test(p.f) && !p.req.restaurant && !s.cart.length) {
+    const main = words(p.text).map((w) => search([w])[0]).find((x) => x && x.score >= 5);
+    if (main) p.req.restaurant = main.m.r;
+  }
+  const which = /(^|[^а-я])(какие|какой|какая|какое|виды|список|перечисли|кандай)(?![а-я])/.test(p.f);
+  const top = /(сам[а-я]+ дорог|ен кымбат)/.test(p.f);
+  const kind = p.req.kind; const protein = p.req.protein;
+  // Заказ уже собирается в одном ресторане: показываем, что ещё есть там же.
+  const place = p.req.restaurant ?? (s.cart.length && MENU.filter((m) => m.r === s.restaurant && (m.k === kind || (kind === "drink" && m.k === "hotdrink"))).length > 1 ? s.restaurant : undefined);
+  const names = /чем запи/.test(p.f) ? [] : p.content.filter((w) => !isGeneric(w));
+  let list: MenuItem[];
+  if (names.length) { if (!(which || top) || names.length > 1) return undefined; list = search(names, place).filter((x) => x.score >= 3).map((x) => x.m); }
+  else if (kind) list = MENU.filter((m) => m.k === kind || (kind === "drink" && m.k === "hotdrink"));
+  else if (protein) list = MENU.filter((m) => m.t.includes(protein) && ["main", "soup", "salad", "snack"].includes(m.k));
+  else if (top) list = MENU.filter((m) => m.k === "main");
+  else return undefined;
+  const ex = [...s.req.exclude, ...(p.req.exclude ?? [])];
+  list = list.filter((m) => (!place || m.r === place) && !m.x && m.s === 1 && allowed(m, ex, p.req.spicy ?? s.req.spicy) && (!protein || m.t.includes(protein))).sort((a, b) => (top ? b.p - a.p : a.p - b.p));
+  // По очереди из разных ресторанов, чтобы список не был из одного меню.
+  const pick: MenuItem[] = []; const seen = new Set<string>();
+  for (let round = 0; round < 8 && pick.length < 8; round++) for (const r of RESTAURANTS) {
+    const m = list.find((x) => x.r === r.name && !seen.has(words(x.n).slice(0, 2).join(" ")));
+    if (m && pick.length < 8) { pick.push(m); seen.add(words(m.n).slice(0, 2).join(" ")); }
+  }
+  if (pick.length < 2) return undefined;
+  pick.sort((a, b) => (top ? b.p - a.p : a.p - b.p));
+  const lines = pick.map((m) => `• ${title(m)}, ${money(m.p)}${place ? "" : ` (${m.r})`}`).join("\n");
+  s.listed = pick.map((m) => m.id);
+  if (s.cart.length) return withStage(s, t(s.lang, "examples", { list: lines }));
+  s.stage = "ask"; s.asked.push("what");
+  s.req.exclude = [...new Set(ex)];
+  if (kind) s.req.kind = kind;
+  if (protein) s.req.protein = protein;
+  if (place) s.req.restaurant = place;
+  return { text: join(t(s.lang, "examples", { list: lines }), t(s.lang, "pickOne")), buttons: btn(s, "idea", "menu") };
+}
+
+/** Есть ли всё это в блюде. «Мясо» проверяем по данным базы: в описании может стоять «говядина». */
+const hasInside = (m: MenuItem, what: string[]) => what.every((w) => covers(m, [w]) || contains(m, ingredient(w)));
+
+/** «Есть ли в плове мясо?», «что в донере», «пловта ет бар ма»: спрашивают о блюде, а не заказывают его. */
+function insideQuestion(p: Parsed): { dish: string[]; what: string[] } | undefined {
+  if (/(хочу|хотим|хочется|закаж|оформ|дай|возьм|привез|принес|добав|убер|замени|керек|бериниз|косыныз|без )/.test(p.f)) return undefined;
+  const isDish = (w: string) => p.content.includes(w) && search([w]).length > 0;
+  const ru = [...p.f.matchAll(/(?:^|[^а-я])в(?:о)? ([а-я]{3,}(?:е|и|ах|ях|ой|ом))(?![а-я])/g)].map((m) => m[1]).find(isDish);
+  const kk = /(бар ма|не бар|бар(?![а-я]))/.test(p.f) ? p.content.find((w) => /[тд][ае]$/.test(w) && search([w.slice(0, -2)]).length > 0) : undefined;
+  if (kk) return { dish: [kk.slice(0, -2)], what: p.content.filter((w) => w !== kk) };
+  if (!ru || !/(\?|(^| )(есть|что|чего|какое|какой|какая|какие|сколько|ли|много)(?![а-я]))/.test(p.f + (/\?/.test(p.text) ? "?" : ""))) return undefined;
+  // «Какое мясо в донере?»: ответ в самом описании, «да» или «нет» тут не к месту.
+  return { dish: [ru], what: /(^| )(какое|какой|какая|какие|сколько)(?![а-я])/.test(p.f) ? [] : p.phrase.filter((w) => w !== ru) };
+}
+
+function describe(s: Session, p: Parsed, dish: string[], what: string[]): Reply | undefined {
+  const inCart = new Set(s.cart.map((l) => l.id));
+  const found = dish.length ? search(dish, p.req.restaurant) : [];
+  // Сначала то, что уже в наборе: гость чаще всего спрашивает именно о нём.
+  const hit = found.find((x) => inCart.has(x.m.id)) ?? search(dish, p.req.restaurant ?? s.restaurant)[0] ?? found[0];
+  // «Чем отличается дурум от донера»: блюда два, описываем оба.
+  const each = hit ? [] : dish.map((w) => { const f = search([w], p.req.restaurant); return (f.find((x) => inCart.has(x.m.id)) ?? f[0])?.m; }).filter((m) => !!m);
+  const extra = s.stage === "upsell" && s.upsell && !dish.length ? [item(s.upsell.id)] : [];
+  const list = extra.length ? extra : hit ? [hit.m] : each.length ? each.slice(0, 2) : dish.some((w) => inMenuWords(w)) ? [] : s.cart.slice(0, 3).map((l) => item(l.id));
   if (!list.length) return undefined;
   const text = list.map((m) => (m.d
     ? t(s.lang, "about", { item: `${title(m)} (${m.r})`, price: money(m.p), portion: m.w ? `, ${m.w}` : "", text: m.d.slice(0, 350) })
     : t(s.lang, "aboutNone", { item: `${title(m)} (${m.r})`, price: money(m.p) }))).join("\n\n");
-  if (!s.cart.length) { s.cart = [{ id: list[0].id, qty: 1 }]; s.restaurant = list[0].r; s.stage = "offer"; s.req.dish = p.content; }
-  return withStage(s, text);
+  const answer = what.length ? t(s.lang, hasInside(list[0], what) ? "inside" : "notInside", { item: title(list[0]), what: original(p.text, what) }) : "";
+  const calories = /(калори|ккал|кбжу)/.test(p.f) ? t(s.lang, "noCalories") : "";
+  if (!s.cart.length) { s.cart = [{ id: list[0].id, qty: 1 }]; s.restaurant = list[0].r; s.stage = "offer"; s.req.dish = dish; }
+  if (p.req.allergy) { s.req.allergy = true; s.req.exclude = [...new Set([...s.req.exclude, ...(p.req.exclude ?? [])])]; }
+  return withStage(s, join(s.req.allergy && t(s.lang, "allergyNote"), answer, calories, text));
 }
 
 // ─────────────────────────── Изменения набора ───────────────────────────
 
-async function another(s: Session, ctx: Ctx): Promise<Reply[]> {
+async function another(s: Session, ctx: Ctx, skip?: string): Promise<Reply[]> {
   const r = s.req;
   if (r.dish?.length) {
-    const nextOne = search(r.dish).map((x) => x.m).filter((m) => !s.shown.includes(m.id) && allowed(m, r.exclude, r.spicy) && m.s <= (r.people ?? 1) && (!r.budget || m.p * (r.people ?? 1) <= r.budget))
+    const nextOne = search(r.dish).map((x) => x.m).filter((m) => m.r !== skip && !s.shown.includes(m.id) && allowed(m, r.exclude, r.spicy) && m.s <= (r.people ?? 1) && (!r.budget || m.p * (r.people ?? 1) <= r.budget))
       .sort((a, b) => Number(openNow(b.r, ctx.now)) - Number(openNow(a.r, ctx.now)))[0];
     if (nextOne) {
       s.restaurant = nextOne.r; s.cart = [{ id: nextOne.id, qty: Math.ceil((r.people ?? 1) / nextOne.s) }]; s.shown.push(nextOne.id); s.stage = "offer"; s.upsell = undefined;
@@ -747,6 +975,7 @@ async function another(s: Session, ctx: Ctx): Promise<Reply[]> {
   const i = places.indexOf(s.restaurant!);
   const order = [...places.slice(i + 1), ...places.slice(0, i + 1)];
   for (const place of order) {
+    if (place === skip) continue;
     const pick = compose(place, r, ctx.now, s.shown);
     if (!pick || (place === s.restaurant && pick.cart.every((l) => s.shown.includes(l.id)))) continue;
     s.restaurant = place; s.cart = pick.cart; s.stage = "offer"; s.upsell = undefined;
@@ -978,7 +1207,13 @@ function withStage(s: Session, text: string): Reply {
   if (s.stage === "confirm") return { text: join(text, t(s.lang, "confirmAsk")), buttons: btn(s, "confirm", "edit", "cancel") };
   if (s.stage === "details" && s.wait === "address") return { text: join(text, t(s.lang, "badAddress")) };
   if (s.stage === "details" && s.wait === "type") return { text: join(text, t(s.lang, "askType")), buttons: btn(s, "delivery", "pickup") };
-  if (s.stage === "upsell") return { text, buttons: btn(s, "add", "no") };
+  if (s.stage === "details" && s.wait === "zone") return { text: join(text, t(s.lang, "askZone")), buttons: btn(s, "city", "suburb") };
+  if (s.stage === "details" && s.wait === "time") return { text: join(text, t(s.lang, "unclearTime")), buttons: btn(s, "asap") };
+  if (s.stage === "details" && s.wait === "pay") return { text: join(text, t(s.lang, "askPay")), buttons: CONFIG.payments.map((x) => ({ id: "pay:" + x.id, title: x[s.lang] })) };
+  if (s.stage === "upsell" && s.upsell) {
+    const m = item(s.upsell.id);
+    return { text: join(text, t(s.lang, "upsell", { item: title(m), price: money(m.p), sum: money(total(s.cart) + m.p) })), buttons: btn(s, "add", "no") };
+  }
   return { text, buttons: s.cart.length ? undefined : btn(s, "idea", "menu") };
 }
 
