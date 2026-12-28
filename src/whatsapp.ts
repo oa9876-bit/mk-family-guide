@@ -24,12 +24,14 @@ export async function validSignature(raw: ArrayBuffer, header: string | null, se
 
 // ── Запасной путь: песочница 360dialog. Формат сообщений тот же, что у Meta, отличаются адрес и ключ. ──
 const D360 = "https://waba-sandbox.360dialog.io/v1";
-export const sandbox = (env: Env) => !!env.D360_API_KEY?.trim();
+/** Ключ приходит внутри фразы «Your new api-key is: "…"», поэтому достаём его, даже если вставлено всё сообщение или кавычки. */
+export const sandboxKey = (env: Env) => env.D360_API_KEY?.match(/[\w+/=-]{10,}/)?.[0] ?? env.D360_API_KEY?.trim() ?? "";
+export const sandbox = (env: Env) => !!sandboxKey(env);
 
 /** Песочница не подписывает сообщения, поэтому адрес webhook содержит секретный хвост. Он получается из ключа. */
 export async function sandboxPath(env: Env): Promise<string | undefined> {
   if (!sandbox(env)) return undefined;
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mk-webhook:" + env.D360_API_KEY!.trim()));
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mk-webhook:" + sandboxKey(env)));
   return "/webhook/" + [...new Uint8Array(d).slice(0, 20)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
@@ -41,10 +43,10 @@ export async function connectSandbox(env: Env, store: Store, origin: string, now
   if (await store.get(done)) return "подключена";
   if (!(await store.allowed("sandbox", 3, now))) return "подождите минуту и обновите страницу";
   const res = await fetch(D360 + "/configs/webhook", {
-    method: "POST", headers: { "D360-API-KEY": env.D360_API_KEY!.trim(), "content-type": "application/json" },
+    method: "POST", headers: { "D360-API-KEY": sandboxKey(env), "content-type": "application/json" },
     body: JSON.stringify({ url: origin + path }), signal: AbortSignal.timeout(8000),
   }).catch(() => undefined);
-  if (!res?.ok) return res?.status === 401 ? "ключ D360_API_KEY не подошёл" : `не подключилась, код ${res?.status ?? "нет связи"}`;
+  if (!res?.ok) return res?.status === 401 ? `ключ D360_API_KEY не подошёл, в нём ${sandboxKey(env).length} знаков` : `не подключилась, код ${res?.status ?? "нет связи"}`;
   await store.set(done, 1);
   return "подключена";
 }
@@ -113,7 +115,7 @@ export function toWhatsApp(to: string, r: Reply): Record<string, unknown>[] {
 
 async function post(env: Env, payload: Record<string, unknown>): Promise<{ ok: boolean; code: number }> {
   const [url, auth]: [string, Record<string, string>] = sandbox(env)
-    ? [D360 + "/messages", { "D360-API-KEY": env.D360_API_KEY!.trim() }]
+    ? [D360 + "/messages", { "D360-API-KEY": sandboxKey(env) }]
     : [`https://graph.facebook.com/${CONFIG.graphVersion}/${env.PHONE_NUMBER_ID}/messages`, { authorization: `Bearer ${env.WHATSAPP_TOKEN}` }];
   const res = await fetch(url, {
     method: "POST", headers: { ...auth, "content-type": "application/json" },

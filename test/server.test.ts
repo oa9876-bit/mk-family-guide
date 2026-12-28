@@ -7,7 +7,7 @@ import { verify } from "../src/ai.ts";
 import type { Env } from "../src/env.ts";
 import app from "../src/index.ts";
 import { SCHEMA, Store } from "../src/store.ts";
-import { phone, sandboxPath, toWhatsApp } from "../src/whatsapp.ts";
+import { phone, sandboxKey, sandboxPath, toWhatsApp } from "../src/whatsapp.ts";
 import { fakeD1 } from "./d1.ts";
 
 const GUEST = "77010000001"; const BOSS = "77020000002";
@@ -175,4 +175,10 @@ test("песочница 360dialog: подключается сама, отве�
   await post(path, { from_user_id: "KZ.12345" }, "плов");
   assert.equal(calls.at(-1)!.body.recipient, "KZ.12345"); assert.equal(calls.at(-1)!.body.to, undefined);
   env.D360_API_KEY = undefined; assert.equal(await post(path, { from: "77010000021" }, "плов"), 403);
+});
+
+test("ключ песочницы достаётся из кавычек и целого сообщения", () => {
+  const key = (v: string) => sandboxKey({ D360_API_KEY: v } as Env);
+  for (const v of ["AbC123xyz_sandbox", ' "AbC123xyz_sandbox". ', 'Your new api-key is: "AbC123xyz_sandbox". Your business-scoped user id is: "KZ.123456789012".']) assert.equal(key(v), "AbC123xyz_sandbox");
+  assert.equal(key(""), "");
 });
