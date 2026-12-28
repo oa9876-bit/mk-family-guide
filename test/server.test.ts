@@ -160,7 +160,9 @@ test("песочница 360dialog: подключается сама, отве�
   const calls: { url: string; key: string | null; body: any }[] = [];
   globalThis.fetch = (async (u: string, o: RequestInit) => { calls.push({ url: String(u), key: new Headers(o.headers).get("d360-api-key"), body: JSON.parse(String(o.body)) }); return new Response("{}", { status: 201 }); }) as typeof fetch;
   const path = (await sandboxPath(env))!;
-  for (let i = 0; i < 2; i++) assert.equal(((await (await call("/api/health")).json()) as any)["песочница 360dialog"], "подключена");
+  await new Store(db).set("wa-last", 0);                    // сообщений давно нет: адрес передаём заново
+  for (let i = 0; i < 2; i++) assert.match(((await (await call("/api/health")).json()) as any)["песочница 360dialog"], /^подключена, адрес/);
+  assert.equal(calls.length, 2);
   assert.deepEqual(calls[0], { url: "https://waba-sandbox.360dialog.io/v1/configs/webhook", key: "sandbox-key", body: { url: "https://bot.test" + path } });
   calls.length = 0;
   const post = async (to: string, who: object, text: string) => {

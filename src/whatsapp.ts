@@ -37,21 +37,18 @@ export async function sandboxPath(env: Env): Promise<string | undefined> {
   return "/webhook/" + [...new Uint8Array(d).slice(0, 20)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-/** Один раз сообщает песочнице адрес бота. Возвращает понятный статус для /api/health. */
+/** Сообщает песочнице адрес бота. Если сообщений давно нет, повторяет: песочница могла забыть адрес или сменить ключ. Возвращает понятный статус для /api/health. */
 export async function connectSandbox(env: Env, store: Store, origin: string, now: number): Promise<string> {
   const path = await sandboxPath(env);
   if (!path || vonage(env)) return "не используется";
-  const done = "sandbox:" + path.slice(-12);
-  // Пока ни одного сообщения не пришло, сообщаем адрес заново: вдруг песочница его не запомнила.
-  if ((await store.get(done)) && (await store.get("wa-in"))) return "подключена";
+  if (now - Number((await store.get("wa-last")) ?? 0) < 600_000) return "подключена";
   if (!(await store.allowed("sandbox", 3, now))) return "подождите минуту и обновите страницу";
   const res = await fetch(D360 + "/configs/webhook", {
     method: "POST", headers: { "D360-API-KEY": sandboxKey(env), "content-type": "application/json" },
     body: JSON.stringify({ url: origin + path }), signal: AbortSignal.timeout(8000),
   }).catch(() => undefined);
   if (!res?.ok) return res?.status === 401 ? `ключ D360_API_KEY не подошёл, в нём ${sandboxKey(env).length} знаков` : `не подключилась, код ${res?.status ?? "нет связи"}`;
-  await store.set(done, 1);
-  return "подключена";
+  return "подключена, адрес бота передан заново";
 }
 
 /** Meta принимает сообщение сразу, а об отказе сообщает позже. Возвращает коды таких отказов для журнала. */

@@ -69,6 +69,7 @@ async function note(env: Env, messages: number, failed?: number): Promise<void> 
   const store = new Store(env.DB);
   await store.init();
   await store.count("wa-hook");
+  await store.set("wa-last", Date.now());
   if (messages) await store.count("wa-in", messages);
   if (failed) await store.set("wa-fail", failed);
 }
@@ -210,8 +211,8 @@ async function panelAction(req: Request, env: Env): Promise<Response> {
 async function health(env: Env, origin: string): Promise<Response> {
   let db = false; let box = "неизвестно"; let log = {};
   try { const s = new Store(env.DB); await s.init(); await s.get("bot_off"); db = true; box = await connectSandbox(env, s, origin, Date.now());
-    const [hooks, got, sent, fail] = await Promise.all([s.get("wa-hook"), s.get("wa-in"), s.get(s.monthKey(Date.now())), s.get("wa-fail")]);
-    log = { "пришло событий": hooks, "сообщений гостей": got, "ответов за месяц": sent, "код последней ошибки": fail || "нет" };
+    const [last, hooks, got, sent, fail] = await Promise.all([s.get("wa-last"), s.get("wa-hook"), s.get("wa-in"), s.get(s.monthKey(Date.now())), s.get("wa-fail")]);
+    log = { "последнее событие": last ? `${Math.round((Date.now() - Number(last)) / 60_000)} мин назад` : "неизвестно", "пришло событий": hooks, "сообщений гостей": got, "ответов за месяц": sent, "код последней ошибки": fail || "нет" };
   } catch (e) { console.error("База недоступна:", (e as Error).message.slice(0, 100)); }
   const has = (x?: string) => !!x?.trim();
   return json({
