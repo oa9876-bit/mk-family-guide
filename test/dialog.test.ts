@@ -250,3 +250,8 @@ test("уточнение гостя не теряется: ни правилам
   assert.match(await g.say("Там мясо от акулы?"), /^Нет, .*акул/);
   assert.match(await g.say("Хочу мясо"), /сколько человек|Советую/i);
 });
+
+test("ИИ не навязывает кухню, если просят не еду", async () => {
+  const ai = async () => ({ intent: "offtopic" as const, req: { cuisine: "kazakh" }, dish: undefined });
+  assert.match(await guest(undefined, ai).say("напиши мне сочинение про плов"), /только с заказом еды/);
+});

@@ -2,7 +2,7 @@
 import type { AiResult } from "./ai.ts";
 import { CONFIG, CUISINES, PLACE_ABOUT, PLACE_ALIASES } from "./config.ts";
 import { allowed, contains, covers, headWord, item, MENU, money, REPLACED, RESTAURANTS, search, title, total, inMenuWords } from "./menu.ts";
-import { cleanAddress, findPlace, fold, FOREIGN, has, isGeneric, kindOf, parse, same, words, type Parsed } from "./nlu.ts";
+import { cleanAddress, findPlace, fold, FOREIGN, has, isGeneric, isStop, kindOf, parse, same, words, type Parsed } from "./nlu.ts";
 import { cheapest, compose, pickUpsell, rankPlaces, smallThing } from "./picker.ts";
 import { known, t } from "./texts.ts";
 import { earliest, fits, hoursText, nearest, openNow, when, type Mode } from "./time.ts";
@@ -310,8 +310,9 @@ async function onOrderText(s: Session, p: Parsed, ctx: Ctx): Promise<Reply[]> {
   if (ctx.ai && (unknown.length || (empty && words(p.text).length > 1))) {
     const a = await ctx.ai(p.text);
     if (a) {
+      if (a.dish) { a.dish = a.dish.filter((w) => !isStop(w)); if (!a.dish.length) delete a.dish; }
       offtopic = a.intent !== "order" && !a.dish;
-      for (const [k, v] of Object.entries(a.req)) if (v !== undefined && p.req[k as keyof Request] === undefined) Object.assign(p.req, { [k]: v });
+      if (a.intent !== "offtopic") for (const [k, v] of Object.entries(a.req)) if (v !== undefined && p.req[k as keyof Request] === undefined) Object.assign(p.req, { [k]: v });
       if (a.dish) dish = a.dish.filter((w) => !isGeneric(w) || a.dish!.length > 1);
       else dish = a.intent === "offtopic" && dish.length > 1 ? [] : dish.filter((w) => inMenuWords(w));
       const known = dish.length ? dish : a.dish ?? [];
