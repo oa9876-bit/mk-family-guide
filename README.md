@@ -6,7 +6,6 @@
 
 - **Живое демо (веб-чат с тем же ботом):** https://mk-family-guide.a68124911.workers.dev
 - Панель менеджера: `/panel`, открывается по паролю
-- Описание проекта в PDF: [docs/mk-family-guide.pdf](docs/mk-family-guide.pdf)
 - Пошаговый запуск для новичка: [docs/launch.md](docs/launch.md)
 
 ## Что умеет
